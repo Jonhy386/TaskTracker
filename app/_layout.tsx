@@ -2,7 +2,8 @@ import { Stack, useRouter } from 'expo-router';
 import { SQLiteProvider } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
 import { Suspense, useEffect } from 'react';
-import { ActivityIndicator, Platform, View } from 'react-native';
+import { type ReactNode } from 'react';
+import { ActivityIndicator, Platform, View, useWindowDimensions } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import SignInScreen from '../components/SignInScreen';
 import SyncManager from '../components/SyncManager';
@@ -48,7 +49,9 @@ export default function RootLayout() {
   if (!session) {
     return (
       <GestureHandlerRootView style={{ flex: 1 }}>
-        <SignInScreen />
+        <DesktopFrame>
+          <SignInScreen />
+        </DesktopFrame>
         <WebAlertHost />
       </GestureHandlerRootView>
     );
@@ -56,6 +59,7 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+    <DesktopFrame>
     <Suspense fallback={spinner}>
       <SQLiteProvider databaseName={DATABASE_NAME} onInit={migrateDbIfNeeded} useSuspense>
         <Stack
@@ -92,7 +96,36 @@ export default function RootLayout() {
         <SyncManager userId={session.user.id} />
       </SQLiteProvider>
     </Suspense>
+    </DesktopFrame>
     <WebAlertHost />
     </GestureHandlerRootView>
+  );
+}
+
+// On a wide screen (the installed desktop app), keep the phone-first layout in
+// a centered column instead of stretching rows and the tab bar edge to edge.
+const DESKTOP_BREAKPOINT = 820;
+const DESKTOP_MAX_WIDTH = 760;
+
+function DesktopFrame({ children }: { children: ReactNode }) {
+  const c = useThemeColors();
+  const { width } = useWindowDimensions();
+  if (Platform.OS !== 'web' || width < DESKTOP_BREAKPOINT) return <>{children}</>;
+  return (
+    <View style={{ flex: 1, backgroundColor: c.surfaceAlt, alignItems: 'center' }}>
+      <View
+        style={{
+          flex: 1,
+          width: '100%',
+          maxWidth: DESKTOP_MAX_WIDTH,
+          backgroundColor: c.background,
+          borderLeftWidth: 1,
+          borderRightWidth: 1,
+          borderColor: c.border,
+        }}
+      >
+        {children}
+      </View>
+    </View>
   );
 }

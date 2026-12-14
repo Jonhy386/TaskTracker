@@ -3,7 +3,9 @@ import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeColors } from '../../lib/theme';
 
-const TAB_BAR_BASE_HEIGHT = 49;
+// 49 (React Navigation's default) clipped the labels on the iOS Home Screen
+// PWA: web renders icon + label slightly taller than native.
+const TAB_BAR_BASE_HEIGHT = 60;
 
 export default function TabsLayout() {
   const c = useThemeColors();
@@ -24,7 +26,8 @@ export default function TabsLayout() {
         },
         tabBarActiveTintColor: c.text,
         tabBarInactiveTintColor: c.textMuted,
-        tabBarLabelStyle: { fontSize: 11 },
+        // flexShrink 0: on web the label was squeezed to 11px and its bottom clipped.
+        tabBarLabelStyle: { fontSize: 11, lineHeight: 14, flexShrink: 0 },
       }}
     >
       <Tabs.Screen
