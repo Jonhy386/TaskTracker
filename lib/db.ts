@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 6;
+  const DATABASE_VERSION = 7;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -143,6 +143,16 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
       );
     `);
     currentVersion = 6;
+  }
+
+  if (currentVersion === 6) {
+    // Who created the row: null for João, 'claude' for the Claude connector.
+    // Cloud-owned: pulled down, never pushed up.
+    await db.execAsync(`
+      ALTER TABLE tasks ADD COLUMN created_by TEXT;
+      ALTER TABLE ideas ADD COLUMN created_by TEXT;
+    `);
+    currentVersion = 7;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

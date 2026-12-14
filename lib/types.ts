@@ -19,6 +19,7 @@ export interface Task {
   created_at: string;
   updated_at: string;
   total_time_seconds: number;
+  created_by: string | null;
 }
 
 export interface TimeSession {
@@ -45,4 +46,5 @@ export interface Idea {
   body: string;
   project_id: string | null;
   created_at: string;
+  created_by: string | null;
 }

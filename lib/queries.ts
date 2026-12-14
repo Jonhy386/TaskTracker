@@ -135,6 +135,7 @@ export async function createTask(
     created_at: now,
     updated_at: now,
     total_time_seconds: 0,
+    created_by: null,
   };
 }
 
@@ -487,7 +488,7 @@ export async function createIdea(
     now
   );
   await enqueueSync(db, 'ideas', id, 'upsert');
-  return { id, title, body, project_id: projectId, created_at: now };
+  return { id, title, body, project_id: projectId, created_at: now, created_by: null };
 }
 
 export async function listIdeas(db: SQLiteDatabase, search?: string): Promise<Idea[]> {

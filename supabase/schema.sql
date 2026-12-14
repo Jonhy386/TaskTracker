@@ -131,3 +131,9 @@
                         -- To change the schedule later: select cron.unschedule('daily-task-reminders');
                         -- then re-run the cron.schedule call above with a new time.
                         -- To check it's firing: select * from cron.job_run_details order by start_time desc limit 5;
+
+-- Claude connector (Dec 2026): who created a row ('claude' or null = João),
+-- and which workspace folder a project maps to (e.g. 'projects/watchlog').
+alter table tasks add column if not exists created_by text;
+alter table ideas add column if not exists created_by text;
+alter table projects add column if not exists workspace_folder text;

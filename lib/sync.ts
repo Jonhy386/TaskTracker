@@ -183,8 +183,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
     case 'tasks':
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
-          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -193,17 +193,19 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.status,
         row.created_at,
         row.updated_at,
-        row.total_time_seconds
+        row.total_time_seconds,
+        row.created_by ?? null
       );
       return;
     case 'ideas':
       await db.runAsync(
-        'INSERT OR REPLACE INTO ideas (id, title, body, project_id, created_at) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO ideas (id, title, body, project_id, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)',
         row.id,
         row.title,
         row.body,
         row.project_id,
-        row.created_at
+        row.created_at,
+        row.created_by ?? null
       );
       return;
     case 'time_sessions':

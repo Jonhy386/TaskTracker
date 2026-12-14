@@ -1,0 +1,16 @@
+{
+  "name": "tasktracker-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude connector (MCP server) for TaskTracker",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  }
+}

@@ -177,6 +177,7 @@ export default function TasksScreen() {
                     {item.total_time_seconds > 0
                       ? ` · ${formatDuration(item.total_time_seconds)}`
                       : ''}
+                    {item.created_by === 'claude' ? ' · 🤖 Claude' : ''}
                   </Text>
                 </View>
                 {isRunning && running ? (

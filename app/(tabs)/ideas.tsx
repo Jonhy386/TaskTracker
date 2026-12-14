@@ -124,7 +124,10 @@ export default function IdeasScreen() {
                   <Text style={styles.promoteButtonText}>Promote to Task</Text>
                 </Pressable>
               </View>
-              <Text style={styles.date}>{formatDateTimeDMY(item.created_at)}</Text>
+              <Text style={styles.date}>
+                {formatDateTimeDMY(item.created_at)}
+                {item.created_by === 'claude' ? ' · 🤖 Claude' : ''}
+              </Text>
             </View>
           </SwipeableRow>
         );
