@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter, type Href } from 'expo-router';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -151,6 +152,8 @@ export default function DashboardScreen() {
       projects,
     });
   }, [db, session]);
+
+  useRemoteRefresh(load);
 
   useFocusEffect(
     useCallback(() => {

@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -86,6 +87,8 @@ export default function TodayScreen() {
       plan ? await Promise.all((day?.items ?? []).filter((i) => !i.meeting).map(async (item) => ({ item, task: await getTask(db, item.task_id) }))) : null
     );
   }, [db, session]);
+
+  useRemoteRefresh(reload);
 
   useFocusEffect(
     useCallback(() => {

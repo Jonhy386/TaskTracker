@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { formatMeetingTime, formatRepeat } from "../../lib/meetings";
 import { useSQLiteContext } from "expo-sqlite";
 import { useCallback, useMemo, useState } from "react";
@@ -71,6 +72,8 @@ export default function TasksScreen() {
     setProjects(projectRows);
     setRunning(runningSession);
   }, [db, projectFilter, statusFilter, search]);
+
+  useRemoteRefresh(reload);
 
   useFocusEffect(
     useCallback(() => {

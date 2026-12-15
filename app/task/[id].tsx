@@ -1,4 +1,5 @@
 import DateTimePicker from '../../components/DateTimePickerCompat';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { EMPTY_MEETING, MeetingFields, draftFromTask, meetingFieldsOrError, type MeetingDraft } from '../../components/MeetingFields';
 import { Picker } from '@react-native-picker/picker';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -85,6 +86,10 @@ export default function TaskDetailScreen() {
       setMeeting(draftFromTask(taskRow));
     }
   }, [db, id]);
+
+  useRemoteRefresh(() => {
+    if (!editing) reload();
+  });
 
   useFocusEffect(
     useCallback(() => {

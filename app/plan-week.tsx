@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -96,6 +97,11 @@ export default function PlanWeekScreen() {
     },
     [db, userId]
   );
+
+  useRemoteRefresh(() => {
+    listTasks(db).then(setTasks);
+    listProjects(db).then(setProjects);
+  });
 
   useFocusEffect(
     useCallback(() => {

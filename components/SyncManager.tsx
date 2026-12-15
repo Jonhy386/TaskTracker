@@ -29,8 +29,16 @@ export default function SyncManager({ userId }: { userId: string }) {
 
     let removeOnlineListener: (() => void) | undefined;
     if (Platform.OS === 'web') {
+      // Coming back to the app (iPhone home screen app resumed, tab refocused).
+      const onVisible = () => {
+        if (document.visibilityState === 'visible') sync();
+      };
       window.addEventListener('online', sync);
-      removeOnlineListener = () => window.removeEventListener('online', sync);
+      document.addEventListener('visibilitychange', onVisible);
+      removeOnlineListener = () => {
+        window.removeEventListener('online', sync);
+        document.removeEventListener('visibilitychange', onVisible);
+      };
     }
 
     return () => {

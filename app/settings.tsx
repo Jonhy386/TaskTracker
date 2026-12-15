@@ -1,4 +1,5 @@
 import { useSQLiteContext } from "expo-sqlite";
+import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect } from "expo-router";
 import {
@@ -167,6 +168,10 @@ export default function SettingsScreen() {
           `${WEEKDAYS[(fromDateKey(d.date).getDay() + 6) % 7]} ${d.reason}`,
       )
       .join(", ");
+
+  useRemoteRefresh(() => {
+    listProjects(db).then(setProjects);
+  });
 
   useFocusEffect(
     useCallback(() => {

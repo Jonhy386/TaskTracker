@@ -1,4 +1,5 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
+import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
@@ -75,6 +76,8 @@ export default function ReportsScreen() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db, mode, dayString, toDateString(weekStart)]);
+
+  useRemoteRefresh(reload);
 
   useFocusEffect(
     useCallback(() => {

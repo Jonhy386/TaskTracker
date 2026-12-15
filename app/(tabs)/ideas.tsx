@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -27,6 +28,8 @@ export default function IdeasScreen() {
     setIdeas(ideaRows);
     setProjects(projectRows);
   }, [db, search]);
+
+  useRemoteRefresh(reload);
 
   useFocusEffect(
     useCallback(() => {

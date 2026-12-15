@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { notifyRemoteChange } from './remoteChanges';
 import { supabase } from './supabase';
 import { SYNCED_TABLES, type OutboxEntry, type SyncTable } from './syncOutbox';
 import type { Idea, Project, Task, TimeSession } from './types';
@@ -15,7 +16,8 @@ export async function runSync(db: SQLiteDatabase, userId: string): Promise<void>
   try {
     await importLocalDataIfCloudEmpty(db, userId);
     await pushOutbox(db, userId);
-    await pullFromCloud(db, userId);
+    const changed = await pullFromCloud(db, userId);
+    if (changed) notifyRemoteChange();
   } catch (err) {
     console.warn('[sync] run failed', err);
   } finally {
@@ -94,7 +96,9 @@ async function pushOutbox(db: SQLiteDatabase, userId: string): Promise<void> {
   }
 }
 
-async function pullFromCloud(db: SQLiteDatabase, userId: string): Promise<void> {
+/** Returns true if anything in the local cache actually changed. */
+async function pullFromCloud(db: SQLiteDatabase, userId: string): Promise<boolean> {
+  let changed = false;
   const pending = await db.getAllAsync<{ table_name: SyncTable; row_id: string }>(
     'SELECT table_name, row_id FROM sync_outbox'
   );
@@ -106,6 +110,10 @@ async function pullFromCloud(db: SQLiteDatabase, userId: string): Promise<void> 
 
     const remoteIds = new Set(data.map((row: any) => row.id as string));
     for (const row of data) {
+      if (!changed) {
+        const local = await readLocalRow(db, table, row.id);
+        if (!local || !sameRow(toCloudRow(table, local, userId), toCloudRow(table, row, userId))) changed = true;
+      }
       await upsertLocalRow(db, table, row);
     }
 
@@ -115,9 +123,18 @@ async function pullFromCloud(db: SQLiteDatabase, userId: string): Promise<void> 
         // Deleted on another device (or cloud) and not something we're
         // still waiting to push - remove it locally too.
         await db.runAsync(`DELETE FROM ${table} WHERE id = ?`, local.id);
+        changed = true;
       }
     }
   }
+  return changed;
+}
+
+// Compares two rows in cloud shape, ignoring type differences between SQLite
+// and Postgres (1 vs true, 3 vs '3', null vs undefined).
+function sameRow(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  const norm = (v: unknown) => (v == null ? '' : typeof v === 'boolean' ? (v ? '1' : '0') : String(v));
+  return Object.keys(a).every((k) => norm(a[k]) === norm(b[k]));
 }
 
 async function readLocalRow(db: SQLiteDatabase, table: SyncTable, id: string): Promise<Record<string, unknown> | null> {
