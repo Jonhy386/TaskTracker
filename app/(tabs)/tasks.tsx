@@ -37,6 +37,7 @@ import type { Project, Task, TaskStatus, TimeSession } from "../../lib/types";
 import { useIsDesktop } from "../../lib/useDesktop";
 import { TaskDetail } from "../task/[id]";
 import { TasksDesktop } from "../../components/desktop/TasksDesktop";
+import { completeTask } from "../../lib/taskActions";
 
 const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
   { label: "Active", value: null },
@@ -147,9 +148,8 @@ function TasksMobile() {
   async function handleComplete(task: Task) {
     hapticSuccess();
     // Repeating task: Done closes this week's occurrence, not the whole series.
-    const next = isRepeatingTask(task) ? nextOpenOccurrence(task, skipNonWork) : null;
-    if (next) await markOccurrenceDone(db, task, next);
-    else await markTaskDone(db, task.id);
+    // A running timer on it stops (and the paused task before it resumes).
+    await completeTask(db, task);
     reload();
   }
 

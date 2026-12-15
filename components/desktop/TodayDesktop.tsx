@@ -15,8 +15,11 @@ import {
   getRunningSession,
   getTotalsForDateRange,
   listIdeas,
+  listPausedSessions,
   listProjects,
   listTasks,
+  pauseTimer,
+  type PausedTimer,
   startProjectTimer,
   startTimer,
   stopTimer,
@@ -32,6 +35,7 @@ import { ElapsedTime } from '../ElapsedTime';
 import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
 import { SIDEBAR_WIDTH } from '../DesktopSidebar';
+import { PausedTimers } from '../PausedTimers';
 import { TaskRow } from './TaskRow';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -54,6 +58,7 @@ export function TodayDesktop() {
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
+  const [paused, setPaused] = useState<PausedTimer[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pick, setPick] = useState('');
   const [pickFocused, setPickFocused] = useState(false);
@@ -66,14 +71,16 @@ export function TodayDesktop() {
     const now = new Date();
     const today = toDateKey(now);
     const monday = toDateKey(startOfWeek(now));
-    const [all, projectRows, run, ideaRows, dayTotals, weekTotals] = await Promise.all([
+    const [all, projectRows, run, ideaRows, dayTotals, weekTotals, pausedRows] = await Promise.all([
       listTasks(db),
       listProjects(db),
       getRunningSession(db),
       listIdeas(db),
       getTotalsForDateRange(db, today, today),
       getTotalsForDateRange(db, monday, today),
+      listPausedSessions(db),
     ]);
+    setPaused(pausedRows);
     setTasks(all);
     setProjects(projectRows);
     setRunning(run);
@@ -115,7 +122,7 @@ export function TodayDesktop() {
   const pickRank = (t: Task) =>
     (plannedIds.has(t.id) ? 0 : 4) + (t.status === 'in_progress' ? 0 : 2) + (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
   const pickList = open
-    .filter((t) => !q || t.title.toLowerCase().includes(q))
+    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 7);
 
@@ -137,8 +144,8 @@ export function TodayDesktop() {
   async function addForToday() {
     const title = newTitle.trim();
     if (!title || !newProject) return;
+    setNewTitle(''); // clear first so fast typing isn't lost
     await createTask(db, { title, project_id: newProject, due_date: todayKey });
-    setNewTitle('');
     reload();
   }
 
@@ -189,6 +196,15 @@ export function TodayDesktop() {
             </View>
             <ElapsedTime startTime={running.start_time} style={s.timerTime} />
             <Pressable
+              style={s.pauseBtn}
+              onPress={async () => {
+                await pauseTimer(db);
+                reload();
+              }}
+            >
+              <Text style={s.pauseText}>⏸ Pause</Text>
+            </Pressable>
+            <Pressable
               style={s.stopBtn}
               onPress={async () => {
                 await stopTimer(db, running.id);
@@ -198,7 +214,10 @@ export function TodayDesktop() {
               <Text style={s.stopText}>Stop</Text>
             </Pressable>
           </View>
-        ) : (
+        ) : null}
+
+        {/* Start a timer, or switch while one runs (the running one is paused). */}
+        {(
           <View style={s.card}>
             <TextInput
               style={s.pickInput}
@@ -207,7 +226,11 @@ export function TodayDesktop() {
               onFocus={() => setPickFocused(true)}
               onBlur={() => setTimeout(() => setPickFocused(false), 200)}
               onSubmitEditing={() => pickList[0] && startFromPick(pickList[0])}
-              placeholder="⏱  What are you working on? Type to start a timer"
+              placeholder={
+                running
+                  ? "⇄  Interrupted? Type a task to switch to (this one pauses, Stop brings it back)"
+                  : "⏱  What are you working on? Type to start a timer"
+              }
               placeholderTextColor={c.textMuted}
             />
             {(pickFocused || !!q) && (
@@ -235,7 +258,7 @@ export function TodayDesktop() {
                 )}
               </View>
             )}
-            <View style={s.chips}>
+            {!running && <View style={s.chips}>
               <Text style={s.muted}>Or a whole project:</Text>
               {projects
                 .filter((p) => !p.is_closed)
@@ -253,7 +276,13 @@ export function TodayDesktop() {
                     <Text style={s.chipText}>{p.name}</Text>
                   </Pressable>
                 ))}
-            </View>
+            </View>}
+          </View>
+        )}
+
+        {paused.length > 0 && (
+          <View style={[s.card, { paddingVertical: 10 }]}>
+            <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
           </View>
         )}
 
@@ -438,6 +467,8 @@ function createStyles(c: ThemeColors) {
     timerLabel: { fontSize: 11, fontWeight: '700', color: '#E11D48' },
     timerTitle: { fontSize: 17, fontWeight: '600', color: c.text, marginTop: 2 },
     timerTime: { fontSize: 24, fontWeight: '700', color: c.text },
+    pauseBtn: { backgroundColor: c.surfaceAlt, borderRadius: 8, paddingHorizontal: 14, paddingVertical: 8 },
+    pauseText: { color: c.text, fontWeight: '600' },
     stopBtn: { backgroundColor: c.danger, borderRadius: 8, paddingHorizontal: 18, paddingVertical: 8 },
     stopText: { color: '#fff', fontWeight: '700' },
     pickInput: {

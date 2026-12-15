@@ -12,6 +12,9 @@ import {
   getTask,
   getTotalsForDateRange,
   listIdeas,
+  listPausedSessions,
+  pauseTimer,
+  type PausedTimer,
   listPendingTasksWithDueDate,
   listProjects,
   listTasks,
@@ -30,6 +33,7 @@ import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { effectiveDue, formatMeetingTime, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
+import { PausedTimers } from '../../components/PausedTimers';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -65,6 +69,7 @@ function TodayMobile() {
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
   const [meetingsToday, setMeetingsToday] = useState<Task[]>([]);
+  const [paused, setPaused] = useState<PausedTimer[]>([]);
 
   const reload = useCallback(async () => {
     const now = new Date();
@@ -77,6 +82,7 @@ function TodayMobile() {
       listIdeas(db),
       getTotalsForDateRange(db, weekAgo, today),
     ]);
+    setPaused(await listPausedSessions(db));
     setTasksToday(pendingTasks.filter((t) => t.task_type !== 'meeting' && effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === today));
     setProjects(projectRows);
     setRunning(runningSession);
@@ -140,7 +146,7 @@ function TodayMobile() {
     (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
   const q = pickSearch.trim().toLowerCase();
   const pickList = openTasks
-    .filter((t) => !q || t.title.toLowerCase().includes(q))
+    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 8);
 
@@ -195,6 +201,23 @@ function TodayMobile() {
                 </Text>
                 <ElapsedTime startTime={running.start_time} style={styles.runningTime} />
               </View>
+              {/* Switch: pick another task; this one pauses and comes back on Stop. */}
+              <Pressable
+                style={[styles.pauseButton, picking && styles.cancelButton]}
+                onPress={() => (picking ? setPicking(false) : openPicker())}
+              >
+                <Text style={styles.pauseButtonText}>{picking ? 'Cancel' : '⇄'}</Text>
+              </Pressable>
+              <Pressable
+                style={styles.pauseButton}
+                onPress={async () => {
+                  hapticImpact();
+                  await pauseTimer(db);
+                  reload();
+                }}
+              >
+                <Text style={styles.pauseButtonText}>⏸</Text>
+              </Pressable>
               <Pressable style={styles.stopButton} onPress={handleStop}>
                 <Text style={styles.stopButtonText}>Stop</Text>
               </Pressable>
@@ -220,7 +243,13 @@ function TodayMobile() {
           )}
         </View>
 
-        {picking && !running && (
+        {paused.length > 0 && (
+          <View style={styles.pausedCard}>
+            <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
+          </View>
+        )}
+
+        {picking && (
           <View style={styles.picker}>
             <TextInput
               style={styles.pickerSearch}
@@ -447,6 +476,9 @@ function createStyles(c: ThemeColors) {
     runningInfo: { flex: 1 },
     runningLabel: { fontSize: 14, fontWeight: '600', color: c.text },
     runningTime: { fontSize: 20, fontWeight: '700', color: c.text, marginTop: 2 },
+    pauseButton: { backgroundColor: c.surfaceAlt, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 },
+    pauseButtonText: { color: c.text, fontWeight: '600', fontSize: 14 },
+    pausedCard: { backgroundColor: c.surface, borderRadius: 12, padding: 12 },
     stopButton: {
       backgroundColor: c.danger,
       borderRadius: 8,

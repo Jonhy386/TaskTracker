@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 12;
+  const DATABASE_VERSION = 13;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -195,6 +195,12 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
       ALTER TABLE tasks ADD COLUMN done_dates TEXT;
     `);
     currentVersion = 12;
+  }
+
+  if (currentVersion === 12) {
+    // Paused timers: a finished session waiting to be resumed (see pauseTimer).
+    await db.execAsync(`ALTER TABLE time_sessions ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;`);
+    currentVersion = 13;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

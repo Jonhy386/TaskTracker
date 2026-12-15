@@ -50,6 +50,8 @@ export interface TimeSession {
   start_time: string;
   end_time: string | null;
   duration_seconds: number | null;
+  /** 1 = finished but waiting to be resumed (paused timer stack, newest end_time on top). */
+  paused?: number;
 }
 
 export interface PendingCapture {

@@ -1,7 +1,7 @@
 // Small task helpers shared by the desktop screens.
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { effectiveDue, isRepeatingTask, nextOpenOccurrence } from './meetings';
-import { markOccurrenceDone, markTaskDone } from './queries';
+import { getRunningSession, markOccurrenceDone, markTaskDone, stopTimer } from './queries';
 import type { Task } from './types';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from './workCalendar';
 import { getCachedWorkSettings } from './workSettings';
@@ -13,6 +13,9 @@ export const dueOf = (t: Task) => effectiveDue(t, skipNonWork);
 
 /** Done: closes this occurrence of a repeating task, or the whole task. */
 export async function completeTask(db: SQLiteDatabase, task: Task) {
+  // Its timer is running: stop it (the paused task before it resumes).
+  const running = await getRunningSession(db);
+  if (running?.task_id === task.id) await stopTimer(db, running.id);
   const next = isRepeatingTask(task) ? nextOpenOccurrence(task, skipNonWork) : null;
   if (next) await markOccurrenceDone(db, task, next);
   else await markTaskDone(db, task.id);

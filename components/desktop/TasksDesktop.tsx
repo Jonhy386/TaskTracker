@@ -138,8 +138,8 @@ export function TasksDesktop() {
   async function addTask() {
     const title = newTitle.trim();
     if (!title || !newProject) return;
+    setNewTitle(''); // clear first so fast typing isn't lost
     const created = await createTask(db, { title, project_id: newProject });
-    setNewTitle('');
     await reload();
     setSelectedId(created.id);
     addRef.current?.focus();

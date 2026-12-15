@@ -2,7 +2,8 @@ import { usePathname, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { getRunningSession, getTask, listPendingCaptures, listProjects, stopTimer } from '../lib/queries';
+import { getRunningSession, getTask, listPausedSessions, listPendingCaptures, listProjects, onTimerChange, pauseTimer, stopTimer, type PausedTimer } from '../lib/queries';
+import { PausedTimers } from './PausedTimers';
 import { notifyRemoteChange } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { TimeSession } from '../lib/types';
@@ -48,16 +49,27 @@ export function DesktopSidebar() {
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [runningLabel, setRunningLabel] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
+  const [paused, setPaused] = useState<PausedTimer[]>([]);
+  const [tick, setTick] = useState(0);
+  const refresh = () => {
+    setTick((t) => t + 1);
+    notifyRemoteChange();
+  };
 
   // The sidebar lives outside the screens, so it can't hear their reloads:
   // a light poll of the local database keeps the timer and badge current.
   useEffect(() => {
     let alive = true;
     async function load() {
-      const [session, pending] = await Promise.all([getRunningSession(db), listPendingCaptures(db)]);
+      const [session, pending, pausedRows] = await Promise.all([
+        getRunningSession(db),
+        listPendingCaptures(db),
+        listPausedSessions(db),
+      ]);
       if (!alive) return;
       setRunning(session);
       setPendingCount(pending.length);
+      setPaused(pausedRows);
       if (session) {
         const label = session.task_id
           ? (await getTask(db, session.task_id))?.title
@@ -67,11 +79,13 @@ export function DesktopSidebar() {
     }
     load();
     const t = setInterval(load, 3000);
+    const off = onTimerChange(load);
     return () => {
       alive = false;
       clearInterval(t);
+      off();
     };
-  }, [db, pathname]);
+  }, [db, pathname, tick]);
 
   // Keyboard shortcuts: N new task, Q quick add, 1-4 main screens.
   useEffect(() => {
@@ -136,6 +150,11 @@ export function DesktopSidebar() {
 
       <View style={{ flex: 1 }} />
 
+      {paused.length > 0 && (
+        <View style={styles.pausedBox}>
+          <PausedTimers paused={paused} hasRunning={!!running} onChange={refresh} compact />
+        </View>
+      )}
       {running && (
         <View style={styles.timer}>
           <Pressable style={{ flex: 1 }} onPress={() => router.navigate('/')}>
@@ -145,12 +164,23 @@ export function DesktopSidebar() {
             <ElapsedTime startTime={running.start_time} style={styles.timerTime} />
           </Pressable>
           <Pressable
+            style={styles.timerPause}
+            accessibilityLabel="Pause"
+            onPress={async () => {
+              await pauseTimer(db);
+              setRunning(null);
+              refresh();
+            }}
+          >
+            <Text style={styles.timerPauseText}>⏸</Text>
+          </Pressable>
+          <Pressable
             style={styles.timerStop}
             onPress={async () => {
               await stopTimer(db, running.id);
               setRunning(null);
-              // Let the visible screen pick up the stopped timer.
-              notifyRemoteChange();
+              // Let the visible screen pick up the stopped timer (or the resumed one).
+              refresh();
             }}
           >
             <Text style={styles.timerStopText}>Stop</Text>
@@ -262,6 +292,16 @@ function createStyles(c: ThemeColors) {
     },
     timerLabel: { fontSize: 12, fontWeight: '600', color: '#E11D48' },
     timerTime: { fontSize: 16, fontWeight: '700', color: c.text, marginTop: 2 },
+    pausedBox: {
+      padding: 10,
+      marginBottom: 8,
+      borderRadius: 10,
+      backgroundColor: c.background,
+      borderWidth: 1,
+      borderColor: c.border,
+    },
+    timerPause: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 5, backgroundColor: c.surfaceAlt },
+    timerPauseText: { fontSize: 13, color: c.text },
     timerStop: { backgroundColor: c.danger, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6 },
     timerStopText: { color: '#fff', fontWeight: '600', fontSize: 13 },
   });

@@ -71,7 +71,7 @@ export default function LogTimeScreen() {
         <View style={styles.runningBanner}>
           <Text style={styles.runningBannerText}>
             {runningIsTaskTimer
-              ? "A task timer is currently running — starting a project timer will stop it."
+              ? "A task timer is running — starting a project timer pauses it, and Stop brings it back."
               : `Running: ${projectById.get(running.project_id)?.name ?? 'Unknown project'}`}
           </Text>
           {!runningIsTaskTimer && (

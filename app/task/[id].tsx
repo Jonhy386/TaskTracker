@@ -33,6 +33,7 @@ import {
   listProjects,
   listSessionsForTask,
   markOccurrenceDone, markTaskDone,
+  pauseTimer,
   startTimer,
   stopTimer,
   updateTask,
@@ -147,6 +148,8 @@ export function TaskDetail({
 
   async function handleMarkDone() {
     hapticSuccess();
+    // Done while its timer runs: stop it (the paused task before it resumes).
+    if (isRunning && running) await stopTimer(db, running.id);
     await markTaskDone(db, task!.id);
     refresh();
   }
@@ -381,13 +384,27 @@ export function TaskDetail({
             ) : (
               <Text style={styles.timerText}>{formatDuration(task.total_time_seconds)}</Text>
             )}
-            <Pressable
-              style={[styles.timerButton, isRunning && styles.timerButtonRunning]}
-              onPress={handleStartStop}
-              disabled={task.status === 'cancelled'}
-            >
-              <Text style={styles.timerButtonText}>{isRunning ? 'Stop' : 'Start'}</Text>
-            </Pressable>
+            <View style={{ flexDirection: 'row', gap: 10 }}>
+              {isRunning && (
+                <Pressable
+                  style={[styles.timerButton, { backgroundColor: c.surfaceAlt }]}
+                  onPress={async () => {
+                    hapticImpact();
+                    await pauseTimer(db);
+                    refresh();
+                  }}
+                >
+                  <Text style={[styles.timerButtonText, { color: c.text }]}>Pause</Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={[styles.timerButton, isRunning && styles.timerButtonRunning]}
+                onPress={handleStartStop}
+                disabled={task.status === 'cancelled'}
+              >
+                <Text style={styles.timerButtonText}>{isRunning ? 'Stop' : 'Start'}</Text>
+              </Pressable>
+            </View>
           </View>
 
           {task.status !== 'done' && task.status !== 'cancelled' && isRepeatingTask(task) ? (

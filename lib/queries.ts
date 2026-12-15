@@ -245,6 +245,99 @@ async function stopSession(db: SQLiteDatabase, session: TimeSession): Promise<vo
   }
 }
 
+// --- Timer change listeners (the desktop sidebar shows the timer everywhere) ---
+const timerListeners = new Set<() => void>();
+export function onTimerChange(fn: () => void): () => void {
+  timerListeners.add(fn);
+  return () => {
+    timerListeners.delete(fn);
+  };
+}
+function notifyTimer() {
+  timerListeners.forEach((fn) => fn());
+}
+
+// --- Paused timers ---
+// Starting a timer while another runs pauses the running one (it goes on a
+// stack). Stopping the active timer resumes the most recently paused one.
+// A paused entry is a finished session with paused = 1; resuming clears the
+// flag and opens a new session for the same task or project.
+
+async function setPaused(db: SQLiteDatabase, ids: string[], paused: 0 | 1): Promise<void> {
+  for (const id of ids) {
+    await db.runAsync('UPDATE time_sessions SET paused = ? WHERE id = ?', paused, id);
+    await enqueueSync(db, 'time_sessions', id, 'upsert');
+  }
+}
+
+/** Clears paused entries for this task (or whole-project timer), e.g. when it starts again. */
+async function clearPausedFor(db: SQLiteDatabase, taskId: string | null, projectId: string, exceptId?: string) {
+  const rows = await db.getAllAsync<{ id: string }>(
+    taskId
+      ? 'SELECT id FROM time_sessions WHERE paused = 1 AND task_id = ?'
+      : 'SELECT id FROM time_sessions WHERE paused = 1 AND task_id IS NULL AND project_id = ?',
+    taskId ?? projectId
+  );
+  await setPaused(db, rows.map((r) => r.id).filter((id) => id !== exceptId), 0);
+}
+
+async function pauseSession(db: SQLiteDatabase, session: TimeSession): Promise<void> {
+  await stopSession(db, session);
+  await clearPausedFor(db, session.task_id, session.project_id, session.id);
+  await setPaused(db, [session.id], 1);
+}
+
+export type PausedTimer = TimeSession & { label: string; color: string };
+
+/** Paused timers, most recent first. Entries for finished or deleted tasks are dropped. */
+export async function listPausedSessions(db: SQLiteDatabase): Promise<PausedTimer[]> {
+  const rows = await db.getAllAsync<PausedTimer & { task_status: string | null; task_exists: string | null }>(
+    `SELECT s.*, t.status AS task_status, t.id AS task_exists,
+            COALESCE(t.title, p.name, 'Timer') AS label, COALESCE(p.color, '#999') AS color
+     FROM time_sessions s
+     LEFT JOIN tasks t ON t.id = s.task_id
+     LEFT JOIN projects p ON p.id = s.project_id
+     WHERE s.paused = 1 ORDER BY s.end_time DESC`
+  );
+  const stale = rows.filter((r) => r.task_id && (!r.task_exists || r.task_status === 'done' || r.task_status === 'cancelled'));
+  if (stale.length) await setPaused(db, stale.map((r) => r.id), 0);
+  const staleIds = new Set(stale.map((r) => r.id));
+  return rows
+    .filter((r) => !staleIds.has(r.id))
+    .map(({ task_status: _s, task_exists: _e, ...r }) => r as PausedTimer);
+}
+
+/** Pause: stop the clock but keep the work on the paused list. */
+export async function pauseTimer(db: SQLiteDatabase): Promise<void> {
+  const running = await getRunningSession(db);
+  if (running) await pauseSession(db, running);
+  notifyTimer();
+}
+
+/** Resume a paused entry (pauses whatever is running now). */
+export async function resumePaused(db: SQLiteDatabase, sessionId: string): Promise<void> {
+  const s = await db.getFirstAsync<TimeSession>('SELECT * FROM time_sessions WHERE id = ?', sessionId);
+  if (!s) return;
+  await setPaused(db, [s.id], 0);
+  if (s.task_id) await startTimer(db, s.task_id);
+  else await startProjectTimer(db, s.project_id);
+}
+
+/** Take an entry off the paused list without resuming it. */
+export async function dropPaused(db: SQLiteDatabase, sessionId: string): Promise<void> {
+  await setPaused(db, [sessionId], 0);
+  notifyTimer();
+}
+
+/** Stop the running timer and clear the paused list. */
+export async function stopAllTimers(db: SQLiteDatabase): Promise<void> {
+  const running = await getRunningSession(db);
+  if (running) await stopTimer(db, running.id, { resume: false });
+  const rows = await db.getAllAsync<{ id: string }>('SELECT id FROM time_sessions WHERE paused = 1');
+  await setPaused(db, rows.map((r) => r.id), 0);
+  notifyTimer();
+}
+
 /**
  * Logs a meeting occurrence: a finished session from its start to end time on
  * `date`. One-off meetings are also marked done; repeating ones stay open.
@@ -288,8 +381,11 @@ export async function isMeetingLogged(db: SQLiteDatabase, taskId: string, date: 
   return (row?.n ?? 0) > 0;
 }
 
-// Starting a timer on any task auto-stops whatever timer is currently running.
+// Starting a timer on a task pauses whatever timer is currently running
+// (see Paused timers above); starting the one already running does nothing.
 export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<TimeSession> {
+  const current = await getRunningSession(db);
+  if (current?.task_id === taskId) return current;
   const id = generateId();
   const startTime = new Date().toISOString();
   const task = await getTask(db, taskId);
@@ -300,8 +396,9 @@ export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<Ti
   await db.withTransactionAsync(async () => {
     const running = await getRunningSession(db);
     if (running) {
-      await stopSession(db, running);
+      await pauseSession(db, running);
     }
+    await clearPausedFor(db, taskId, task.project_id);
     await db.runAsync(
       'INSERT INTO time_sessions (id, task_id, project_id, start_time, end_time, duration_seconds) VALUES (?, ?, ?, ?, NULL, NULL)',
       id,
@@ -314,6 +411,7 @@ export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<Ti
     }
   });
   await enqueueSync(db, 'time_sessions', id, 'upsert');
+  notifyTimer();
 
   return {
     id,
@@ -325,19 +423,23 @@ export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<Ti
   };
 }
 
-// Starting a timer for a project directly (no task yet) — same single-active-timer rule.
+// Starting a timer for a project directly (no task yet) — same rule: the
+// running timer is paused.
 export async function startProjectTimer(
   db: SQLiteDatabase,
   projectId: string
 ): Promise<TimeSession> {
+  const current = await getRunningSession(db);
+  if (current && current.task_id === null && current.project_id === projectId) return current;
   const id = generateId();
   const startTime = new Date().toISOString();
 
   await db.withTransactionAsync(async () => {
     const running = await getRunningSession(db);
     if (running) {
-      await stopSession(db, running);
+      await pauseSession(db, running);
     }
+    await clearPausedFor(db, null, projectId);
     await db.runAsync(
       'INSERT INTO time_sessions (id, task_id, project_id, start_time, end_time, duration_seconds) VALUES (?, NULL, ?, ?, NULL, NULL)',
       id,
@@ -346,6 +448,7 @@ export async function startProjectTimer(
     );
   });
   await enqueueSync(db, 'time_sessions', id, 'upsert');
+  notifyTimer();
 
   return {
     id,
@@ -357,7 +460,16 @@ export async function startProjectTimer(
   };
 }
 
-export async function stopTimer(db: SQLiteDatabase, sessionId: string): Promise<void> {
+/**
+ * Stops a timer. By default the most recently paused timer then resumes,
+ * so an interruption hands back to what you were doing.
+ */
+export async function stopTimer(
+  db: SQLiteDatabase,
+  sessionId: string,
+  { resume = true }: { resume?: boolean } = {}
+): Promise<void> {
+  let stopped = false;
   await db.withTransactionAsync(async () => {
     const session = await db.getFirstAsync<TimeSession>(
       'SELECT * FROM time_sessions WHERE id = ?',
@@ -365,8 +477,14 @@ export async function stopTimer(db: SQLiteDatabase, sessionId: string): Promise<
     );
     if (session && session.end_time === null) {
       await stopSession(db, session);
+      stopped = true;
     }
   });
+  if (stopped && resume) {
+    const [next] = await listPausedSessions(db);
+    if (next) await resumePaused(db, next.id);
+  }
+  notifyTimer();
 }
 
 export async function listSessionsForTask(
