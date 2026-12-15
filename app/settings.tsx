@@ -101,6 +101,12 @@ export default function SettingsScreen() {
     updateWork({ ...work, daysOff: work.daysOff.filter((d) => d !== key) });
   }
 
+  async function cyclePriority(project: Project) {
+    const next = project.priority === 'high' ? 'medium' : project.priority === 'medium' ? 'low' : 'high';
+    await updateProject(db, project.id, { priority: next });
+    reload();
+  }
+
   async function toggleKind(project: Project) {
     await updateProject(db, project.id, { kind: project.kind === 'work' ? 'personal' : 'work' });
     reload();
@@ -309,7 +315,7 @@ export default function SettingsScreen() {
       <Text style={[styles.sectionTitle, styles.projectsHeader]}>Projects</Text>
       <Text style={styles.helperText}>
         The only place new projects are created. Tap Work/Personal to switch: only work projects count
-        toward your weekly capacity.
+        toward your weekly capacity. Tap High/Med/Low to set a work project's priority for planning.
       </Text>
 
       {projects.map((p) =>
@@ -362,6 +368,13 @@ export default function SettingsScreen() {
                     {p.kind === 'work' ? 'Work' : 'Personal'}
                   </Text>
                 </Pressable>
+                {p.kind === 'work' && (
+                  <Pressable onPress={() => cyclePriority(p)} hitSlop={8} style={styles.kindBadge}>
+                    <Text style={styles.kindText}>
+                      {p.priority === 'high' ? '▲ High' : p.priority === 'low' ? '▼ Low' : '■ Med'}
+                    </Text>
+                  </Pressable>
+                )}
                 <Pressable onPress={() => startEditing(p)} hitSlop={8}>
                   <Text style={styles.editText}>Edit</Text>
                 </Pressable>

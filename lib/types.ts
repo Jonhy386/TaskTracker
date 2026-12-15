@@ -3,6 +3,7 @@ export type TaskStatus = 'not_started' | 'in_progress' | 'done' | 'cancelled';
 export type PendingCaptureFailureReason = 'no_connection' | 'api_error' | 'malformed_response';
 
 export type ProjectKind = 'work' | 'personal';
+export type ProjectPriority = 'high' | 'medium' | 'low';
 
 export interface Project {
   id: string;
@@ -10,6 +11,7 @@ export interface Project {
   color: string;
   is_closed: number;
   kind: ProjectKind;
+  priority: ProjectPriority;
 }
 
 export interface Task {
@@ -23,6 +25,8 @@ export interface Task {
   updated_at: string;
   total_time_seconds: number;
   estimate_hours: number | null;
+  /** Monday ('YYYY-MM-DD') of the week this task must be planned in, or null. */
+  pinned_week: string | null;
   created_by: string | null;
 }
 

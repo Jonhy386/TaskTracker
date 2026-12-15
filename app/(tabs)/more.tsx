@@ -8,8 +8,9 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/calendar' | '/reports' | '/log-time' | '/needs-review' | '/settings';
+  route: '/plan-week' | '/calendar' | '/reports' | '/log-time' | '/needs-review' | '/settings';
 }[] = [
+  { label: 'Plan my week', icon: '🗓️', route: '/plan-week' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
   { label: 'Time Report', icon: '📊', route: '/reports' },
   { label: 'Log Time', icon: '⏱️', route: '/log-time' },

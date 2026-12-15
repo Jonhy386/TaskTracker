@@ -38,6 +38,7 @@ import {
 import { hapticImpact, hapticSuccess, hapticWarning } from '../../lib/haptics';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
+import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -255,6 +256,29 @@ export default function TaskDetailScreen() {
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
 
+          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && (() => {
+            const thisWeek = toDateKey(startOfWeek(new Date()));
+            const nextWeek = toDateKey(startOfWeek(new Date(Date.now() + 7 * 86400000)));
+            const pinTo = async (week: string | null) => {
+              await updateTask(db, task.id, { pinned_week: task.pinned_week === week ? null : week });
+              reload();
+            };
+            return (
+              <View style={styles.pinRow}>
+                <Text style={styles.metaText}>📌 Must be done:</Text>
+                {([['This week', thisWeek], ['Next week', nextWeek]] as const).map(([label, week]) => (
+                  <Pressable
+                    key={week}
+                    onPress={() => pinTo(week)}
+                    style={[styles.pinChip, task.pinned_week === week && styles.pinChipOn]}
+                  >
+                    <Text style={[styles.pinText, task.pinned_week === week && styles.pinTextOn]}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            );
+          })()}
+
           <View style={styles.timerBox}>
             {isRunning && running ? (
               <ElapsedTime startTime={running.start_time} style={styles.timerText} />
@@ -318,6 +342,11 @@ function parseDateString(s: string): Date {
 
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
+    pinRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' },
+    pinChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: c.border },
+    pinChipOn: { backgroundColor: c.accent, borderColor: c.accent },
+    pinText: { fontSize: 13, lineHeight: 18, color: c.text },
+    pinTextOn: { color: c.accentText, fontWeight: '600' },
   container: { flex: 1, backgroundColor: c.background },
   content: { padding: 16 },
   headerButtons: { flexDirection: 'row', gap: 16 },

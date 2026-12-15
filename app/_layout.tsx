@@ -82,6 +82,7 @@ export default function RootLayout() {
           <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           <Stack.Screen name="reports" options={{ title: 'Time Report' }} />
           <Stack.Screen name="calendar" options={{ title: 'Calendar' }} />
+          <Stack.Screen name="plan-week" options={{ title: 'Plan my week' }} />
           <Stack.Screen name="log-time" options={{ title: 'Log Time' }} />
           <Stack.Screen
             name="categorize-session"

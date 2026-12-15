@@ -114,7 +114,7 @@ server.registerTool(
     const projects = await listProjects();
     return projects
       .filter((p) => include_closed || !p.is_closed)
-      .map(({ id, name, color, is_closed, kind, workspace_folder }) => ({ id, name, color, is_closed, kind, workspace_folder }));
+      .map(({ id, name, color, is_closed, kind, priority, workspace_folder }) => ({ id, name, color, is_closed, kind, priority, workspace_folder }));
   })
 );
 
@@ -150,13 +150,14 @@ server.registerTool(
 server.registerTool(
   'update_project',
   {
-    description: 'Rename a project, link it to a workspace folder, set it as work/personal, or close/reopen it.',
+    description: 'Rename a project, link it to a workspace folder, set it as work/personal, set its planning priority, or close/reopen it.',
     inputSchema: {
       project: z.string().describe('Project id, name or workspace folder'),
       name: z.string().optional(),
       workspace_folder: z.string().nullable().optional(),
       is_closed: z.boolean().optional(),
       kind: z.enum(['work', 'personal']).optional(),
+      priority: z.enum(['high', 'medium', 'low']).optional().describe('Planning priority (work projects)'),
     },
     annotations: write,
   },
@@ -227,7 +228,7 @@ server.registerTool(
 server.registerTool(
   'update_task',
   {
-    description: 'Update a task: title, description, status, due date, estimate or project. Tasks cannot be deleted; use status "cancelled" instead.',
+    description: 'Update a task: title, description, status, due date, estimate, week pin or project. Tasks cannot be deleted; use status "cancelled" instead.',
     inputSchema: {
       task_id: z.string(),
       title: z.string().optional(),
@@ -236,6 +237,7 @@ server.registerTool(
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
       project: z.string().optional().describe('Move to this project (id, name or workspace folder)'),
       estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
+      pinned_week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Monday (YYYY-MM-DD) of the week this task must be planned in, or null to unpin'),
     },
     annotations: write,
   },
@@ -364,6 +366,38 @@ server.registerTool(
       await rest('PATCH', `tasks?id=eq.${enc(task.id)}&user_id=eq.${uid}`, { total_time_seconds: total, updated_at: nowIso() });
     }
     return session;
+  })
+);
+
+server.registerTool(
+  'get_week_plan',
+  {
+    description:
+      "Read João's saved work plan for a week (from the app's Plan my week screen): per day, which tasks and how many hours, plus what didn't fit. Default: the current week.",
+    inputSchema: {
+      week_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Any date in the week (YYYY-MM-DD); default today'),
+    },
+    annotations: { readOnlyHint: true },
+  },
+  safe(async ({ week_start }) => {
+    const d = week_start ? new Date(week_start + 'T12:00:00') : new Date();
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    const monday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const uid = await userId();
+    const [plan] = await rest('GET', `week_plans?user_id=eq.${uid}&week_start=eq.${monday}&select=*`);
+    if (!plan) return { week_start: monday, saved: false, message: 'No saved plan for this week.' };
+    const ids = [...new Set([...plan.days.flatMap((x) => x.items.map((i) => i.task_id)), ...plan.overflow.map((i) => i.task_id)])];
+    const tasks = ids.length ? await rest('GET', `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date`) : [];
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const named = (i) => ({ ...i, title: byId.get(i.task_id)?.title ?? '(deleted)', status: byId.get(i.task_id)?.status });
+    return {
+      week_start: monday,
+      saved: true,
+      updated_at: plan.updated_at,
+      rules: plan.rules,
+      days: plan.days.map((x) => ({ ...x, items: x.items.map(named) })),
+      overflow: plan.overflow.map(named),
+    };
   })
 );
 

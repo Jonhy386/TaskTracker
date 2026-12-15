@@ -4,7 +4,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ElapsedTime } from '../../components/ElapsedTime';
-import { formatDuration } from '../../lib/format';
+import { formatDuration, formatHours } from '../../lib/format';
 import { hapticImpact } from '../../lib/haptics';
 import {
   getRunningSession,
@@ -17,6 +17,10 @@ import {
 } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Idea, Project, Task, TimeSession } from '../../lib/types';
+import type { PlanItem } from '../../lib/planner';
+import { useSession } from '../../lib/useSession';
+import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
+import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -37,6 +41,8 @@ export default function TodayScreen() {
   const [runningTaskTitle, setRunningTaskTitle] = useState<string | null>(null);
   const [recentIdeas, setRecentIdeas] = useState<Idea[]>([]);
   const [weekSeconds, setWeekSeconds] = useState(0);
+  const [plannedToday, setPlannedToday] = useState<{ item: PlanItem; task: Task | null }[] | null>(null);
+  const { session } = useSession();
 
   const reload = useCallback(async () => {
     const now = new Date();
@@ -57,7 +63,14 @@ export default function TodayScreen() {
     setRunningTaskTitle(
       runningSession?.task_id ? (await getTask(db, runningSession.task_id))?.title ?? null : null
     );
-  }, [db]);
+    const weekKey = toDateKey(startOfWeek(now));
+    const todayKey = toDateKey(now);
+    const plan = session ? await loadWeekPlan(session.user.id, weekKey) : getCachedWeekPlan(weekKey);
+    const day = plan?.days.find((d) => d.date === todayKey);
+    setPlannedToday(
+      plan ? await Promise.all((day?.items ?? []).map(async (item) => ({ item, task: await getTask(db, item.task_id) }))) : null
+    );
+  }, [db, session]);
 
   useFocusEffect(
     useCallback(() => {
@@ -134,6 +147,39 @@ export default function TodayScreen() {
             </>
           )}
         </View>
+
+        <View style={styles.sectionTitleRow}>
+          <Text style={styles.sectionTitle}>Planned Today</Text>
+          <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
+            <Text style={{ color: c.link, fontSize: 13 }}>Plan my week</Text>
+          </Pressable>
+        </View>
+        {plannedToday === null ? (
+          <Text style={styles.emptyText}>No plan for this week yet.</Text>
+        ) : plannedToday.length === 0 ? (
+          <Text style={styles.emptyText}>Nothing planned today.</Text>
+        ) : (
+          plannedToday.map(({ item, task }, idx) => {
+            const project = task ? projectById.get(task.project_id) : undefined;
+            const finished = task?.status === 'done' || task?.status === 'cancelled';
+            return (
+              <Pressable
+                key={item.task_id + idx}
+                style={styles.row}
+                onPress={() => task && router.push(`/task/${task.id}`)}
+              >
+                <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                <View style={styles.rowInfo}>
+                  <Text style={[styles.rowTitle, finished && { textDecorationLine: 'line-through', color: c.textMuted }]}>
+                    {task?.title ?? 'Deleted task'}
+                  </Text>
+                  <Text style={styles.rowMeta}>{project?.name ?? ''}</Text>
+                </View>
+                <Text style={styles.rowMeta}>{formatHours(item.hours)}</Text>
+              </Pressable>
+            );
+          })
+        )}
 
         {tasksToday.length > 0 && (
           <>

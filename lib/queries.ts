@@ -36,13 +36,13 @@ export async function createProject(
     kind
   );
   await enqueueSync(db, 'projects', id, 'upsert');
-  return { id, name, color, is_closed: 0, kind };
+  return { id, name, color, is_closed: 0, kind, priority: 'medium' };
 }
 
 export async function updateProject(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Project, 'name' | 'color' | 'kind'>>
+  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
@@ -146,6 +146,7 @@ export async function createTask(
     updated_at: now,
     total_time_seconds: 0,
     estimate_hours: fields.estimate_hours ?? null,
+    pinned_week: null,
     created_by: null,
   };
 }
@@ -153,7 +154,7 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;

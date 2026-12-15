@@ -134,6 +134,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         color: row.color,
         is_closed: !!row.is_closed,
         kind: row.kind ?? 'work',
+        priority: row.priority ?? 'medium',
       };
     case 'tasks':
       return {
@@ -148,6 +149,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         updated_at: row.updated_at,
         total_time_seconds: row.total_time_seconds,
         estimate_hours: row.estimate_hours ?? null,
+        pinned_week: row.pinned_week ?? null,
       };
     case 'ideas':
       return {
@@ -175,19 +177,20 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
   switch (table) {
     case 'projects':
       await db.runAsync(
-        'INSERT OR REPLACE INTO projects (id, name, color, is_closed, kind) VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO projects (id, name, color, is_closed, kind, priority) VALUES (?, ?, ?, ?, ?, ?)',
         row.id,
         row.name,
         row.color,
         row.is_closed ? 1 : 0,
-        row.kind ?? 'work'
+        row.kind ?? 'work',
+        row.priority ?? 'medium'
       );
       return;
     case 'tasks':
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
-          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -198,7 +201,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.updated_at,
         row.total_time_seconds,
         row.created_by ?? null,
-        row.estimate_hours ?? null
+        row.estimate_hours ?? null,
+        row.pinned_week ?? null
       );
       return;
     case 'ideas':
