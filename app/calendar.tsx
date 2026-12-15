@@ -1,233 +1,361 @@
+// Calendar: the week's plan as a time view.
+// Day = one day on an hour grid. Week = the work days side by side on the
+// same grid. Meetings sit at their times; planned tasks fill the free time
+// from 09:00 (see lib/timeline.ts). Uses the saved plan, or a preview with
+// the default rules when the week has none.
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
-import { formatDueDate } from '../lib/format';
-import { listPendingTasksWithDueDate, listProjects } from '../lib/queries';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { formatDateDMY, formatHours } from '../lib/format';
+import { planWeek, type PlanDay } from '../lib/planner';
+import { listProjects, listTasks } from '../lib/queries';
+import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
+import { dayTimes, formatMin, hourRange, layoutDay, type DayTimes, type TimeBlock } from '../lib/timeline';
 import type { Project, Task } from '../lib/types';
+import { useSession } from '../lib/useSession';
+import { loadDefaultRules, loadPlannedElsewhere, loadWeekPlan } from '../lib/weekPlans';
+import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
+import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 
-const MONTH_NAMES = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
-const WEEKDAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_PX = 72; // px per hour, day view
+const WEEK_PX = 44; // px per hour, week view
+const AXIS = 40;
 
-function toDateString(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getMonthGridDays(year: number, month: number): (number | null)[] {
-  const startWeekday = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const cells: (number | null)[] = new Array(startWeekday).fill(null);
-  for (let d = 1; d <= daysInMonth; d++) cells.push(d);
-  while (cells.length % 7 !== 0) cells.push(null);
-  return cells;
-}
+type Mode = 'day' | 'week';
 
 export default function CalendarScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const today = new Date();
-  const [viewedYear, setViewedYear] = useState(today.getFullYear());
-  const [viewedMonth, setViewedMonth] = useState(today.getMonth());
-  const [selectedDate, setSelectedDate] = useState(toDateString(today));
+  const { session } = useSession();
+  const userId = session?.user.id;
+
+  const todayKey = toDateKey(new Date());
+  const [mode, setMode] = useState<Mode>('day');
+  const [monday, setMonday] = useState(() => startOfWeek(new Date()));
+  const [selected, setSelected] = useState(todayKey);
+  const [days, setDays] = useState<PlanDay[] | null>(null);
+  const [saved, setSaved] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [times, setTimes] = useState<DayTimes>(() => dayTimes(getCachedWorkSettings()));
+
+  const weekKey = toDateKey(monday);
 
   const reload = useCallback(async () => {
-    const [taskRows, projectRows] = await Promise.all([
-      listPendingTasksWithDueDate(db),
+    if (!userId) return;
+    const [taskRows, projectRows, settings, plan, rules] = await Promise.all([
+      listTasks(db),
       listProjects(db),
+      loadWorkSettings(userId),
+      loadWeekPlan(userId, weekKey),
+      loadDefaultRules(userId),
     ]);
     setTasks(taskRows);
     setProjects(projectRows);
-  }, [db]);
+    setTimes(dayTimes(settings));
+    if (plan) {
+      setDays(plan.days);
+      setSaved(true);
+    } else {
+      const plannedElsewhere = await loadPlannedElsewhere(userId, weekKey, toDateKey(startOfWeek(new Date())));
+      const draft = planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules, plannedElsewhere });
+      setDays(draft.days);
+      setSaved(false);
+    }
+  }, [db, userId, weekKey, monday]);
 
   useRemoteRefresh(reload);
-
   useFocusEffect(
     useCallback(() => {
       reload();
     }, [reload])
   );
 
-  const projectById = new Map(projects.map((p) => [p.id, p]));
-  const countByDay = new Map<string, number>();
-  for (const t of tasks) {
-    if (t.due_date) countByDay.set(t.due_date, (countByDay.get(t.due_date) ?? 0) + 1);
+  const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
+
+  // Weekends only when something is on them.
+  const shownDays = (days ?? []).filter((d) => {
+    const wd = fromDateKey(d.date).getDay();
+    return (wd !== 0 && wd !== 6) || d.items.length > 0;
+  });
+  const layouts = new Map(shownDays.map((d) => [
+      d.date,
+      // Cancelled tasks can linger in an older saved plan: leave them out.
+      layoutDay({ ...d, items: d.items.filter((i) => taskMap.get(i.task_id)?.status !== 'cancelled') }, taskMap, times),
+    ]));
+
+  function shiftWeek(n: number) {
+    const next = new Date(monday);
+    next.setDate(next.getDate() + n * 7);
+    setMonday(next);
+    setDays(null);
+    const nextKey = toDateKey(next);
+    setSelected(todayKey >= nextKey && todayKey < toDateKey(new Date(next.getTime() + 7 * 864e5)) ? todayKey : nextKey);
   }
 
-  const todayString = toDateString(today);
-  const tasksForSelectedDay = tasks.filter((t) => t.due_date === selectedDate);
-  const cells = getMonthGridDays(viewedYear, viewedMonth);
+  const selectedDay = shownDays.find((d) => d.date === selected) ?? shownDays[0];
 
-  function changeMonth(delta: number) {
-    let newMonth = viewedMonth + delta;
-    let newYear = viewedYear;
-    if (newMonth < 0) {
-      newMonth = 11;
-      newYear -= 1;
-    } else if (newMonth > 11) {
-      newMonth = 0;
-      newYear += 1;
+  function renderBlock(b: TimeBlock, from: number, px: number, compact: boolean, key: string) {
+    if (b.lunch) {
+      const top = ((b.start - from) / 60) * px;
+      const height = ((b.end - b.start) / 60) * px - 2;
+      return (
+        <View key={key} pointerEvents="none" style={[styles.block, styles.lunchBlock, { top, height }]}>
+          <Text style={compact ? styles.blockTextSm : styles.lunchText}>🍽 {compact ? '' : 'Lunch'}</Text>
+        </View>
+      );
     }
-    setViewedMonth(newMonth);
-    setViewedYear(newYear);
+    const task = taskMap.get(b.task_id);
+    const color = (task && projectMap.get(task.project_id)?.color) || '#999';
+    const done = task?.status === 'done' || task?.status === 'cancelled';
+    const top = ((b.start - from) / 60) * px;
+    const height = Math.max(((b.end - b.start) / 60) * px - 2, compact ? 10 : 16);
+    const roomy = height >= (compact ? 26 : 36);
+    const tiny = compact || height < 28;
+    return (
+      <Pressable
+        key={key}
+        onPress={() => task && router.push(`/task/${task.id}`)}
+        style={[
+          styles.block,
+          { top, height, borderLeftColor: color },
+          b.meeting ? styles.meetingBlock : { backgroundColor: color + '33' },
+          tiny && { paddingVertical: 0 },
+          (b.excluded || done) && { opacity: 0.4 },
+        ]}
+      >
+        <Text style={[tiny ? styles.blockTextSm : styles.blockText, !compact && tiny && { fontSize: 12, lineHeight: 14, fontWeight: '600' }, done && styles.strike]} numberOfLines={roomy ? 2 : 1}>
+          {b.meeting ? '🗓 ' : ''}
+          {b.continued ? '↳ ' : ''}
+          {task?.title ?? '…'}
+        </Text>
+        {roomy && !compact && (
+          <Text style={styles.blockTime}>
+            {formatMin(b.start)}–{formatMin(b.end)}
+            {b.excluded ? ' · off' : ''}
+          </Text>
+        )}
+      </Pressable>
+    );
   }
+
+  function renderGrid(from: number, to: number, px: number) {
+    const lines = [];
+    for (let m = from; m <= to; m += 60) {
+      lines.push(
+        <View key={m} style={[styles.hourLine, { top: ((m - from) / 60) * px }]}>
+          <Text style={styles.hourLabel}>{formatMin(m)}</Text>
+        </View>
+      );
+    }
+    return lines;
+  }
+
+  function nowLine(date: string, from: number, to: number, px: number) {
+    if (date !== todayKey) return null;
+    const now = new Date();
+    const m = now.getHours() * 60 + now.getMinutes();
+    if (m < from || m > to) return null;
+    return <View pointerEvents="none" style={[styles.now, { top: ((m - from) / 60) * px }]} />;
+  }
+
+  function renderDay(d: PlanDay) {
+    const blocks = layouts.get(d.date) ?? [];
+    if (blocks.length === 0) {
+      return <Text style={styles.empty}>{d.reason && d.reason !== 'Past' ? d.reason : 'Nothing planned.'}</Text>;
+    }
+    const { from, to } = hourRange(blocks, d.capacity, times);
+    const height = ((to - from) / 60) * DAY_PX;
+    return (
+      <View style={{ height: height + 12, marginTop: 8 }}>
+        {renderGrid(from, to, DAY_PX)}
+        <View style={[styles.lane, { left: AXIS }]}>
+          {blocks.map((b, i) => renderBlock(b, from, DAY_PX, false, `${b.task_id}-${i}`))}
+        </View>
+        {nowLine(d.date, from, to, DAY_PX)}
+      </View>
+    );
+  }
+
+  function renderWeek() {
+    const all = shownDays.flatMap((d) => layouts.get(d.date) ?? []);
+    const maxCap = Math.max(...shownDays.map((d) => d.capacity), 0);
+    const { from, to } = hourRange(all, maxCap, times);
+    const height = ((to - from) / 60) * WEEK_PX;
+    return (
+      <>
+        <View style={[styles.weekHeader, { marginLeft: AXIS }]}>
+          {shownDays.map((d) => {
+            const date = fromDateKey(d.date);
+            const off = d.capacity === 0 && d.reason && d.reason !== 'Past';
+            return (
+              <Pressable
+                key={d.date}
+                style={styles.weekCol}
+                onPress={() => {
+                  setSelected(d.date);
+                  setMode('day');
+                }}
+              >
+                <Text style={[styles.weekDay, d.date === todayKey && styles.todayText]}>{WEEKDAY[date.getDay()]}</Text>
+                <Text style={[styles.weekDate, d.date === todayKey && styles.todayText]}>{date.getDate()}</Text>
+                {off ? <Text style={styles.weekOff}>off</Text> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+        <View style={{ height: height + 12, marginTop: 4 }}>
+          {renderGrid(from, to, WEEK_PX)}
+          <View style={[styles.weekLanes, { left: AXIS }]}>
+            {shownDays.map((d) => (
+              <View
+                key={d.date}
+                style={[styles.weekLane, d.capacity === 0 && d.reason && d.reason !== 'Past' && styles.offLane]}
+              >
+                {(layouts.get(d.date) ?? []).map((b, i) => renderBlock(b, from, WEEK_PX, true, `${d.date}-${i}`))}
+                {nowLine(d.date, from, to, WEEK_PX)}
+              </View>
+            ))}
+          </View>
+        </View>
+      </>
+    );
+  }
+
+  const usedHours = (d: PlanDay) =>
+    Math.round(d.items.filter((i) => !i.excluded).reduce((s, i) => s + i.hours, 0) * 100) / 100;
 
   return (
-    <View style={styles.container}>
-      <View style={styles.monthNav}>
-        <Pressable style={styles.navButton} onPress={() => changeMonth(-1)}>
-          <Text style={styles.navButtonText}>◀</Text>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <View style={styles.weekNav}>
+        <Pressable onPress={() => shiftWeek(-1)} hitSlop={12}>
+          <Text style={styles.navArrow}>‹</Text>
         </Pressable>
-        <Text style={styles.monthTitle}>
-          {MONTH_NAMES[viewedMonth]} {viewedYear}
+        <Text style={styles.weekTitle}>
+          {formatDateDMY(weekKey).slice(0, 5)} – {formatDateDMY(toDateKey(new Date(monday.getTime() + 4 * 864e5))).slice(0, 5)}
         </Text>
-        <Pressable style={styles.navButton} onPress={() => changeMonth(1)}>
-          <Text style={styles.navButtonText}>▶</Text>
+        <Pressable onPress={() => shiftWeek(1)} hitSlop={12}>
+          <Text style={styles.navArrow}>›</Text>
         </Pressable>
       </View>
 
-      <View style={styles.weekdayRow}>
-        {WEEKDAY_LABELS.map((label, i) => (
-          <Text key={i} style={styles.weekdayLabel}>
-            {label}
-          </Text>
+      <View style={styles.segment}>
+        {(['day', 'week'] as const).map((m) => (
+          <Pressable key={m} style={[styles.segItem, mode === m && styles.segItemOn]} onPress={() => setMode(m)}>
+            <Text style={[styles.segText, mode === m && styles.segTextOn]}>{m === 'day' ? 'Day' : 'Week'}</Text>
+          </Pressable>
         ))}
       </View>
 
-      <View style={styles.grid}>
-        {cells.map((day, i) => {
-          if (day === null) return <View key={i} style={styles.cell} />;
-          const dateStr = toDateString(new Date(viewedYear, viewedMonth, day));
-          const isSelected = dateStr === selectedDate;
-          const isToday = dateStr === todayString;
-          const count = countByDay.get(dateStr) ?? 0;
-          return (
-            <Pressable key={i} style={styles.cell} onPress={() => setSelectedDate(dateStr)}>
-              <View
-                style={[
-                  styles.dayCircle,
-                  isSelected && styles.dayCircleSelected,
-                  isToday && !isSelected && styles.dayCircleToday,
-                ]}
-              >
-                <Text style={[styles.dayText, isSelected && styles.dayTextSelected]}>{day}</Text>
-              </View>
-              {count > 0 && <View style={styles.dot} />}
-            </Pressable>
-          );
-        })}
-      </View>
+      <Pressable onPress={() => router.push('/plan-week')}>
+        <Text style={styles.status}>
+          {saved ? '✓ Saved plan' : 'Preview — no plan saved for this week'} ·{' '}
+          <Text style={styles.link}>Plan my week ›</Text>
+        </Text>
+      </Pressable>
 
-      <Text style={styles.sectionTitle}>{formatDueDate(selectedDate)}</Text>
-
-      <FlatList
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        data={tasksForSelectedDay}
-        keyExtractor={(t) => t.id}
-        ListEmptyComponent={
-          <Text style={styles.emptyText}>Nothing due this day.</Text>
-        }
-        renderItem={({ item }) => {
-          const project = projectById.get(item.project_id);
-          return (
-            <Pressable style={styles.taskRow} onPress={() => router.push(`/task/${item.id}`)}>
-              <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
-              <View style={styles.taskInfo}>
-                <Text style={styles.taskTitle}>{item.title}</Text>
-                <Text style={styles.taskMeta}>{project?.name ?? 'Unknown project'}</Text>
-              </View>
-            </Pressable>
-          );
-        }}
-      />
-    </View>
+      {!days ? (
+        <ActivityIndicator style={{ marginTop: 32 }} />
+      ) : mode === 'week' ? (
+        renderWeek()
+      ) : (
+        <>
+          <View style={styles.chips}>
+            {shownDays.map((d) => {
+              const date = fromDateKey(d.date);
+              const on = d.date === selectedDay?.date;
+              return (
+                <Pressable key={d.date} style={[styles.chip, on && styles.chipOn]} onPress={() => setSelected(d.date)}>
+                  <Text style={[styles.chipText, on && styles.chipTextOn]}>{WEEKDAY[date.getDay()]}</Text>
+                  <Text style={[styles.chipDate, on && styles.chipTextOn]}>{date.getDate()}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {selectedDay && (
+            <>
+              <Text style={styles.dayMeta}>
+                {selectedDay.capacity > 0
+                  ? `${formatHours(usedHours(selectedDay))} planned of ${formatHours(selectedDay.capacity)}`
+                  : selectedDay.reason}
+              </Text>
+              {renderDay(selectedDay)}
+            </>
+          )}
+        </>
+      )}
+      <Text style={styles.footnote}>
+        Meetings are at their times. Tasks fill the free time from the start of your day (Settings → Schedule),
+        around lunch, in plan order — a guide, not appointments.
+      </Text>
+    </ScrollView>
   );
 }
-
-const CELL_SIZE = `${100 / 7}%` as const;
 
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
-    monthNav: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 24,
-      paddingTop: 16,
-    },
-    navButton: { paddingHorizontal: 12, paddingVertical: 8 },
-    navButtonText: { fontSize: 16, color: c.text },
-    monthTitle: { fontSize: 16, fontWeight: '700', minWidth: 140, textAlign: 'center', color: c.text },
-    weekdayRow: { flexDirection: 'row', paddingHorizontal: 8, marginTop: 12 },
-    weekdayLabel: {
-      width: CELL_SIZE,
-      textAlign: 'center',
-      fontSize: 12,
-      color: c.textMuted,
-      fontWeight: '600',
-    },
-    grid: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 8 },
-    cell: {
-      width: CELL_SIZE,
-      aspectRatio: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    dayCircle: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    dayCircleSelected: { backgroundColor: c.accent },
-    dayCircleToday: { borderWidth: 1, borderColor: c.accent },
-    dayText: { fontSize: 14, color: c.text },
-    dayTextSelected: { color: c.accentText, fontWeight: '600' },
-    dot: {
+    content: { padding: 16, paddingBottom: 48 },
+    weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+    navArrow: { fontSize: 26, color: c.text, paddingHorizontal: 8 },
+    weekTitle: { fontSize: 16, fontWeight: '700', color: c.text },
+    segment: { flexDirection: 'row', backgroundColor: c.surfaceAlt, borderRadius: 10, padding: 3 },
+    segItem: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+    segItemOn: { backgroundColor: c.background },
+    segText: { fontSize: 14, color: c.textSecondary },
+    segTextOn: { color: c.text, fontWeight: '600' },
+    status: { fontSize: 12, color: c.textMuted, marginTop: 10 },
+    link: { color: c.link },
+    chips: { flexDirection: 'row', gap: 6, marginTop: 14 },
+    chip: { flex: 1, alignItems: 'center', paddingVertical: 6, borderRadius: 10, backgroundColor: c.surfaceAlt },
+    chipOn: { backgroundColor: c.accent },
+    chipText: { fontSize: 12, color: c.textSecondary },
+    chipDate: { fontSize: 15, fontWeight: '600', color: c.text },
+    chipTextOn: { color: c.accentText },
+    dayMeta: { fontSize: 13, color: c.textSecondary, marginTop: 12 },
+    empty: { color: c.textMuted, marginTop: 24, textAlign: 'center' },
+    hourLine: {
       position: 'absolute',
-      bottom: 2,
-      width: 4,
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: c.danger,
+      left: 0,
+      right: 0,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
     },
-    sectionTitle: {
-      fontSize: 15,
-      fontWeight: '600',
-      marginTop: 20,
-      marginBottom: 8,
-      paddingHorizontal: 16,
-      color: c.text,
+    hourLabel: { fontSize: 10, color: c.textMuted, marginTop: -7, width: AXIS - 6, backgroundColor: c.background },
+    lane: { position: 'absolute', top: 0, bottom: 0, right: 0 },
+    block: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      borderRadius: 6,
+      borderLeftWidth: 3,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      overflow: 'hidden',
     },
-    list: { flex: 1 },
-    listContent: { paddingHorizontal: 16, paddingBottom: 24 },
-    emptyText: { textAlign: 'center', marginTop: 24, color: c.textMuted },
-    taskRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      padding: 12,
-      borderRadius: 10,
-      backgroundColor: c.surface,
-      marginBottom: 8,
-      gap: 10,
-    },
-    colorDot: { width: 10, height: 10, borderRadius: 5 },
-    taskInfo: { flex: 1 },
-    taskTitle: { fontSize: 15, fontWeight: '600', color: c.text },
-    taskMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
+    meetingBlock: { backgroundColor: c.surfaceAlt },
+    lunchBlock: { borderLeftColor: 'transparent', borderStyle: 'dashed', borderWidth: 1, borderColor: c.border, justifyContent: 'center' },
+    lunchText: { fontSize: 12, color: c.textMuted },
+    blockText: { fontSize: 13, fontWeight: '600', color: c.text },
+    blockTextSm: { fontSize: 10, lineHeight: 12, color: c.text },
+    blockTime: { fontSize: 11, color: c.textSecondary },
+    strike: { textDecorationLine: 'line-through' },
+    now: { position: 'absolute', left: AXIS - 4, right: 0, height: 2, backgroundColor: c.danger },
+    weekHeader: { flexDirection: 'row', marginTop: 14, gap: 3 },
+    weekCol: { flex: 1, alignItems: 'center', paddingVertical: 4 },
+    weekDay: { fontSize: 11, color: c.textSecondary },
+    weekDate: { fontSize: 15, fontWeight: '600', color: c.text },
+    weekOff: { fontSize: 10, color: c.textMuted },
+    todayText: { color: c.link },
+    weekLanes: { position: 'absolute', top: 0, bottom: 0, right: 0, flexDirection: 'row', gap: 3 },
+    weekLane: { flex: 1, position: 'relative' },
+    offLane: { backgroundColor: c.surfaceAlt, opacity: 0.5, borderRadius: 6 },
+    footnote: { fontSize: 12, color: c.textMuted, marginTop: 20 },
   });
 }

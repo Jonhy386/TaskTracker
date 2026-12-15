@@ -60,6 +60,8 @@ export interface WeekPlan {
   moves: PlanMoves;
   /** Tasks taken out of this week by hand. */
   removed: PlanItem[];
+  /** Tasks left out because they're already planned in another (current/future) week. */
+  plannedElsewhere: PlanItem[];
   capacity: number;
   planned: number;
 }
@@ -110,6 +112,8 @@ export function planWeek(opts: {
   /** Meeting occurrences switched off ('taskId@YYYY-MM-DD'). */
   excluded?: string[];
   moves?: PlanMoves;
+  /** Hours per task already placed in other saved plans (this week onward). */
+  plannedElsewhere?: Record<string, number>;
 }): WeekPlan {
   const { tasks, projects, settings, weekStart, rules } = opts;
   const excluded = new Set(opts.excluded ?? []);
@@ -181,6 +185,7 @@ export function planWeek(opts: {
   }
   const weekEnd = days[days.length - 1].date;
   const units: Unit[] = [];
+  const skippedElsewhere: PlanItem[] = [];
   for (const t of plannable) {
     if (isRepeatingTask(t)) {
       days.forEach((d, i) => {
@@ -191,7 +196,13 @@ export function planWeek(opts: {
       });
     } else {
       if (t.start_date && t.start_date > weekEnd) continue; // not this week yet
-      units.push({ task: t, hours: remainingHours(t), due: t.due_date, earliest: t.start_date });
+      // Already planned in another week: only what's left over is planned here
+      // (a task moved here by hand is always kept).
+      const elsewhere = moves[t.id] ? 0 : opts.plannedElsewhere?.[t.id] ?? 0;
+      const hours = round(remainingHours(t) - elsewhere);
+      if (elsewhere > 0) skippedElsewhere.push({ task_id: t.id, hours: round(Math.min(elsewhere, remainingHours(t))) });
+      if (hours <= 0.001) continue;
+      units.push({ task: t, hours, due: t.due_date, earliest: t.start_date });
     }
   }
   const asTask = (u: Unit): Task => (u.occurrence ? { ...u.task, due_date: u.due } : u.task);
@@ -264,6 +275,7 @@ export function planWeek(opts: {
     excluded: [...excluded],
     moves,
     removed,
+    plannedElsewhere: skippedElsewhere,
     capacity,
     planned,
   };

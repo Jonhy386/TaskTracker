@@ -7,12 +7,20 @@ export interface WorkSettings {
   workDays: number[];
   /** Extra days off (vacation etc.), 'YYYY-MM-DD'. Holidays are automatic. */
   daysOff: string[];
+  /** 'HH:MM' the work day starts. */
+  dayStart: string;
+  /** Lunch break 'HH:MM'; both null = no break. */
+  lunchStart: string | null;
+  lunchEnd: string | null;
 }
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   hoursPerDay: 7.5,
   workDays: [1, 2, 3, 4, 5],
   daysOff: [],
+  dayStart: '09:00',
+  lunchStart: '13:00',
+  lunchEnd: '14:00',
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');

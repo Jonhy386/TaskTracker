@@ -210,3 +210,9 @@ alter table week_plans add column if not exists moves jsonb not null default '{}
 alter table tasks add column if not exists start_date date;   -- optional "not before" date
 alter table tasks add column if not exists lead_days int;     -- repeating tasks: can start N days before the due weekday (null = any day that week)
 alter table tasks add column if not exists done_dates text;   -- repeating tasks: occurrences done, 'YYYY-MM-DD,YYYY-MM-DD'
+
+-- See migrations/2026-12-work-times.sql
+-- Work-day times (Dec 2026): when the day starts and the lunch break.
+alter table user_settings add column if not exists day_start text default '09:00';
+alter table user_settings add column if not exists lunch_start text default '13:00';
+alter table user_settings add column if not exists lunch_end text default '14:00';

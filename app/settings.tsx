@@ -42,6 +42,8 @@ import { getApiKey, setApiKey } from "../lib/secure";
 import { useThemeColors, type ThemeColors } from "../lib/theme";
 import type { Project } from "../lib/types";
 import { useSession } from "../lib/useSession";
+import { parseTime } from "../lib/meetings";
+import { dayTimes, formatMin, workDayEnd } from "../lib/timeline";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -54,6 +56,10 @@ const PALETTE = [
   "#0891B2",
   "#DB2777",
 ];
+
+function timesToText(w: WorkSettings) {
+  return { dayStart: w.dayStart, lunchStart: w.lunchStart ?? "", lunchEnd: w.lunchEnd ?? "" };
+}
 
 export default function SettingsScreen() {
   const db = useSQLiteContext();
@@ -74,6 +80,7 @@ export default function SettingsScreen() {
     String(getCachedWorkSettings().hoursPerDay),
   );
   const [showDayOffPicker, setShowDayOffPicker] = useState(false);
+  const [timesText, setTimesText] = useState(() => timesToText(getCachedWorkSettings()));
   const [tab, setTab] = useState<"schedule" | "projects" | "general">(
     "schedule",
   );
@@ -91,6 +98,7 @@ export default function SettingsScreen() {
       const ws = await loadWorkSettings(session.user.id);
       setWork(ws);
       setHoursText(String(ws.hoursPerDay));
+      setTimesText(timesToText(ws));
     }
   }, [db, session]);
 
@@ -116,6 +124,29 @@ export default function SettingsScreen() {
     }
     setHoursText(String(h));
     if (h !== work.hoursPerDay) updateWork({ ...work, hoursPerDay: h });
+  }
+
+  /** Day start + lunch: empty lunch fields = no lunch break. */
+  function handleTimesBlur() {
+    const start = parseTime(timesText.dayStart);
+    const ls = timesText.lunchStart.trim() ? parseTime(timesText.lunchStart) : null;
+    const le = timesText.lunchEnd.trim() ? parseTime(timesText.lunchEnd) : null;
+    const bad =
+      !start ||
+      (timesText.lunchStart.trim() && !ls) ||
+      (timesText.lunchEnd.trim() && !le) ||
+      (!!ls !== !!le) ||
+      (ls && le && le <= ls);
+    if (bad) {
+      setTimesText(timesToText(work));
+      showAlert("Invalid time", "Use HH:MM, e.g. 09:00 and lunch 13:00–14:00 (or leave both lunch fields empty).");
+      return;
+    }
+    const next = { ...work, dayStart: start!, lunchStart: ls ?? null, lunchEnd: le ?? null };
+    setTimesText(timesToText(next));
+    if (next.dayStart !== work.dayStart || next.lunchStart !== work.lunchStart || next.lunchEnd !== work.lunchEnd) {
+      updateWork(next);
+    }
   }
 
   function toggleWorkDay(isoDay: number) {
@@ -333,6 +364,46 @@ export default function SettingsScreen() {
             onSubmitEditing={handleHoursBlur}
             keyboardType="decimal-pad"
           />
+
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            <View>
+              <Text style={styles.fieldLabel}>Day starts</Text>
+              <TextInput
+                style={[styles.input, styles.hoursInput]}
+                value={timesText.dayStart}
+                onChangeText={(v) => setTimesText({ ...timesText, dayStart: v })}
+                onBlur={handleTimesBlur}
+                placeholder="09:00"
+                keyboardType="numbers-and-punctuation"
+              />
+            </View>
+            <View>
+              <Text style={styles.fieldLabel}>Lunch from</Text>
+              <TextInput
+                style={[styles.input, styles.hoursInput]}
+                value={timesText.lunchStart}
+                onChangeText={(v) => setTimesText({ ...timesText, lunchStart: v })}
+                onBlur={handleTimesBlur}
+                placeholder="none"
+                keyboardType="numbers-and-punctuation"
+              />
+            </View>
+            <View>
+              <Text style={styles.fieldLabel}>to</Text>
+              <TextInput
+                style={[styles.input, styles.hoursInput]}
+                value={timesText.lunchEnd}
+                onChangeText={(v) => setTimesText({ ...timesText, lunchEnd: v })}
+                onBlur={handleTimesBlur}
+                placeholder="none"
+                keyboardType="numbers-and-punctuation"
+              />
+            </View>
+          </View>
+          <Text style={styles.helperText}>
+            Work day: {work.dayStart}–{formatMin(workDayEnd(dayTimes(work), work.hoursPerDay))}
+            {work.lunchStart ? ` · lunch ${work.lunchStart}–${work.lunchEnd}` : ""}. Used by the Calendar.
+          </Text>
 
           <Text style={styles.fieldLabel}>Work days</Text>
           <View style={styles.weekdayRow}>

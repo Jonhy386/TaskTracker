@@ -25,6 +25,7 @@ import { formatMeetingTime, occurrenceKey } from '../lib/meetings';
 import { loadWorkSettings } from '../lib/workSettings';
 import {
   loadDefaultRules,
+  loadPlannedElsewhere,
   loadWeekPlan,
   saveDefaultRules,
   saveWeekPlan,
@@ -134,7 +135,10 @@ export default function PlanWeekScreen() {
 
   async function generate(nextExcluded: string[] = excluded, nextMoves: PlanMoves = moves, autoSave = false) {
     if (!userId) return;
-    const settings = await loadWorkSettings(userId);
+    const [settings, plannedElsewhere] = await Promise.all([
+      loadWorkSettings(userId),
+      loadPlannedElsewhere(userId, toDateKey(monday), toDateKey(startOfWeek(new Date()))),
+    ]);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
     setTasks(taskRows);
     setProjects(projectRows);
@@ -146,6 +150,7 @@ export default function PlanWeekScreen() {
       rules,
       excluded: nextExcluded,
       moves: nextMoves,
+      plannedElsewhere,
     });
     if (!autoSave) {
       setShown({ kind: 'draft', plan });
@@ -492,6 +497,22 @@ export default function PlanWeekScreen() {
             </View>
           )}
 
+          {draft && draft.plannedElsewhere.length > 0 && (
+            <View style={styles.day}>
+              <Text style={styles.dayHeader}>Already planned in another week</Text>
+              {draft.plannedElsewhere.map((it) => {
+                const t = taskMap.get(it.task_id);
+                if (!t) return null;
+                return (
+                  <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
+                    <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+                    <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
+                    <Text style={styles.free}>{formatHours(it.hours)}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
           {draft && draft.missingEstimate.length > 0 && (
             <View style={styles.day}>
               <Text style={[styles.dayHeader, styles.warn]}>⚠ No estimate (left out) · tap to add one</Text>

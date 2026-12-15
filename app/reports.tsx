@@ -7,7 +7,7 @@ import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-nat
 import { formatDateDMY, formatDuration } from '../lib/format';
 import {
   getTaskTimeForDay,
-  getTotalsForDateRange,
+  getDayProjectTotals,
   listProjects,
   type TaskTimeForDay,
 } from '../lib/queries';
@@ -62,16 +62,21 @@ export default function ReportsScreen() {
         getTaskTimeForDay(db, dayString),
         listProjects(db),
       ]);
-      setTasks(taskRows);
+      // Work projects only: personal time is still logged, just not reported here.
+      const work = new Set(projectRows.filter((p) => p.kind === 'work').map((p) => p.id));
+      setTasks(taskRows.filter((t) => t.project_id && work.has(t.project_id)));
       setProjects(projectRows);
     } else {
-      const rows = await getTotalsForDateRange(
-        db,
-        toDateString(weekStart),
-        toDateString(addDays(weekStart, 6))
-      );
+      const [rows, projectRows] = await Promise.all([
+        getDayProjectTotals(db, toDateString(weekStart), toDateString(addDays(weekStart, 6))),
+        listProjects(db),
+      ]);
+      const work = new Set(projectRows.filter((p) => p.kind === 'work').map((p) => p.id));
       const map: Record<string, number> = {};
-      for (const r of rows) map[r.day] = r.total_seconds;
+      for (const r of rows) {
+        if (!r.project_id || !work.has(r.project_id)) continue;
+        map[r.day] = (map[r.day] ?? 0) + r.total_seconds;
+      }
       setWeekTotals(map);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -143,7 +148,7 @@ export default function ReportsScreen() {
           )}
 
           <Text style={styles.totalText}>
-            Total: {tasks.length === 0 ? '0s' : formatDuration(totalSeconds)}
+            Work total: {tasks.length === 0 ? '0s' : formatDuration(totalSeconds)}
           </Text>
 
           <FlatList
@@ -187,7 +192,7 @@ export default function ReportsScreen() {
             </Pressable>
           </View>
 
-          <Text style={styles.totalText}>Week total: {formatDuration(weekTotalSeconds)}</Text>
+          <Text style={styles.totalText}>Work total this week: {formatDuration(weekTotalSeconds)}</Text>
 
           <View style={styles.weekChart}>
             {weekDays.map((d, i) => {

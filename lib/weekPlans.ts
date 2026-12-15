@@ -96,3 +96,32 @@ export async function saveDefaultRules(userId: string, rules: PlanRule[]): Promi
     .eq('user_id', userId);
   if (error) throw error;
 }
+
+/**
+ * Hours per task already placed in saved plans of OTHER weeks from the
+ * current week onward (past weeks don't count: unfinished work comes back).
+ * Meetings and switched-off items are ignored.
+ */
+export async function loadPlannedElsewhere(
+  userId: string,
+  weekStart: string,
+  currentWeekStart: string
+): Promise<Record<string, number>> {
+  const { data, error } = await supabase
+    .from('week_plans')
+    .select('week_start, days')
+    .eq('user_id', userId)
+    .gte('week_start', currentWeekStart)
+    .neq('week_start', weekStart);
+  if (error || !data) return {};
+  const hours: Record<string, number> = {};
+  for (const plan of data as { week_start: string; days: PlanDay[] }[]) {
+    for (const day of plan.days ?? []) {
+      for (const item of day.items ?? []) {
+        if (item.meeting || item.excluded || item.occurrence) continue;
+        hours[item.task_id] = (hours[item.task_id] ?? 0) + item.hours;
+      }
+    }
+  }
+  return hours;
+}

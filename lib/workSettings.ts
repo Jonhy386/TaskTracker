@@ -32,7 +32,7 @@ export function getCachedWorkSettings(): WorkSettings {
 export async function loadWorkSettings(userId: string): Promise<WorkSettings> {
   const { data, error } = await supabase
     .from('user_settings')
-    .select('work_hours_per_day, work_days, days_off')
+    .select('work_hours_per_day, work_days, days_off, day_start, lunch_start, lunch_end')
     .eq('user_id', userId)
     .maybeSingle();
   if (error || !data) return getCachedWorkSettings();
@@ -40,6 +40,9 @@ export async function loadWorkSettings(userId: string): Promise<WorkSettings> {
     hoursPerDay: Number(data.work_hours_per_day),
     workDays: (data.work_days as number[]) ?? DEFAULT_WORK_SETTINGS.workDays,
     daysOff: ((data.days_off as string[]) ?? []).slice().sort(),
+    dayStart: (data.day_start as string) ?? DEFAULT_WORK_SETTINGS.dayStart,
+    lunchStart: (data.lunch_start as string | null) ?? null,
+    lunchEnd: (data.lunch_end as string | null) ?? null,
   };
   writeCache(settings);
   return settings;
@@ -52,6 +55,9 @@ export async function saveWorkSettings(userId: string, settings: WorkSettings): 
     work_hours_per_day: settings.hoursPerDay,
     work_days: settings.workDays,
     days_off: settings.daysOff,
+    day_start: settings.dayStart,
+    lunch_start: settings.lunchStart,
+    lunch_end: settings.lunchEnd,
     updated_at: new Date().toISOString(),
   });
   if (error) throw error;
