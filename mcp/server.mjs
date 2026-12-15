@@ -195,7 +195,7 @@ server.registerTool(
   'create_task',
   {
     description:
-      'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time, and can repeat weekly (repeat_days).',
+      'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time. Tasks and meetings can repeat weekly (repeat_days, from due_date); a repeating task is ONE task, each week done via done_dates. Tasks may have a start_date (not before).',
     inputSchema: {
       title: z.string().min(1),
       project: z.string().describe('Project id, name or workspace folder'),
@@ -205,11 +205,14 @@ server.registerTool(
       task_type: z.enum(['task', 'meeting']).optional().describe("'meeting' = fixed time slot on due_date (planned first, on its day)"),
       start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
       end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
-      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Meetings: weekly repeat on ISO weekdays, e.g. '1,3' = Mon+Wed, starting at due_date; null = one-off"),
+      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Weekly repeat on ISO weekdays, e.g. '5' = every Friday, starting at due_date (meetings and tasks); null = one-off"),
+      start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Tasks: optional "not before" date (YYYY-MM-DD); the planner won\'t schedule it earlier'),
+      lead_days: z.number().int().min(0).max(6).nullable().optional().describe('Repeating tasks: can be planned from N days before each due weekday; null = any day that week'),
     },
     annotations: write,
   },
-  safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days }) => {
+  safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days }) => {
+    if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
     if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
       throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
     }
@@ -230,7 +233,9 @@ server.registerTool(
       task_type: task_type ?? 'task',
       start_time: task_type === 'meeting' ? start_time : null,
       end_time: task_type === 'meeting' ? end_time : null,
-      repeat_days: task_type === 'meeting' ? repeat_days ?? null : null,
+      repeat_days: repeat_days ?? null,
+      start_date: task_type === 'meeting' || repeat_days ? null : start_date ?? null,
+      lead_days: task_type === 'meeting' || !repeat_days ? null : lead_days ?? null,
       created_by: 'claude',
     });
     return row;
@@ -252,7 +257,10 @@ server.registerTool(
       task_type: z.enum(['task', 'meeting']).optional(),
       start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
       end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
-      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Meetings: ISO weekdays '1,3', or null for one-off"),
+      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Weekly repeat on ISO weekdays '1,3' (meetings and tasks), or null for one-off"),
+      start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Tasks: optional "not before" date (YYYY-MM-DD); the planner won\'t schedule it earlier'),
+      lead_days: z.number().int().min(0).max(6).nullable().optional().describe('Repeating tasks: can be planned from N days before each due weekday; null = any day that week'),
+      done_dates: z.string().nullable().optional().describe("Repeating tasks: occurrence dates done, 'YYYY-MM-DD,YYYY-MM-DD'"),
       pinned_week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Monday (YYYY-MM-DD) of the week this task must be planned in, or null to unpin'),
     },
     annotations: write,

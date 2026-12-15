@@ -151,7 +151,7 @@ export default function NewTaskScreen() {
         </>
       )}
 
-      <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : 'Due date'}</Text>
+      <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : meeting.repeat.length ? 'First due date' : 'Due date'}</Text>
       <View style={styles.dueDateRow}>
         <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
           <Text style={{ color: c.text }}>

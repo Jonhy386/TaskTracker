@@ -24,9 +24,10 @@ import type { Idea, Project, Task, TimeSession } from '../../lib/types';
 import type { PlanItem } from '../../lib/planner';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
-import { startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { formatMeetingTime, occursOn } from '../../lib/meetings';
+import { effectiveDue, formatMeetingTime, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 
 function toDateString(date: Date): string {
@@ -68,7 +69,7 @@ export default function TodayScreen() {
       listIdeas(db),
       getTotalsForDateRange(db, weekAgo, today),
     ]);
-    setTasksToday(pendingTasks.filter((t) => t.due_date === today && t.task_type !== 'meeting'));
+    setTasksToday(pendingTasks.filter((t) => t.task_type !== 'meeting' && effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === today));
     setProjects(projectRows);
     setRunning(runningSession);
     setRecentIdeas(ideas.slice(0, 5));

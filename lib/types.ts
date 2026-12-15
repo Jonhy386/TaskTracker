@@ -34,6 +34,12 @@ export interface Task {
   end_time: string | null;
   /** Meetings: ISO weekdays '1,3' for weekly repeats starting at due_date; null = one-off. */
   repeat_days: string | null;
+  /** Optional: don't plan before this date ('YYYY-MM-DD'). */
+  start_date: string | null;
+  /** Repeating tasks: can start N days before the due weekday; null = any day that week. */
+  lead_days: number | null;
+  /** Repeating tasks: occurrence dates already done, comma-separated. */
+  done_dates: string | null;
   created_by: string | null;
 }
 

@@ -1,6 +1,6 @@
 // "Plan my week": fits open work tasks into the week's work capacity, day by
 // day. Pure functions only (no DB), so it's easy to test and reuse.
-import { isMeeting, meetingHours, occurrenceKey, occursOn } from './meetings';
+import { isMeeting, isRepeatingTask, meetingHours, occurrenceKey, occursOn, repeatingTaskDueOn } from './meetings';
 import type { Project, ProjectPriority, Task } from './types';
 import { toDateKey, workWeek, type WorkSettings } from './workCalendar';
 
@@ -25,6 +25,8 @@ export interface PlanItem {
   excluded?: boolean;
   /** Placed here by hand (dragged). */
   moved?: boolean;
+  /** Repeating task: the occurrence (due date) this work is for. */
+  occurrence?: string;
 }
 
 /** Manual moves for one week: task id -> day ('YYYY-MM-DD') or 'removed'. */
@@ -64,6 +66,11 @@ export interface WeekPlan {
 
 const PRIORITY_RANK: Record<ProjectPriority, number> = { high: 0, medium: 1, low: 2 };
 const round = (h: number) => Math.round(h * 100) / 100;
+
+function addDaysTo(dateKey: string, n: number): Date {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  return new Date(y, m - 1, d + n);
+}
 
 export function remainingHours(task: Task): number {
   return round((task.estimate_hours ?? 0) - task.total_time_seconds / 3600);
@@ -159,9 +166,36 @@ export function planWeek(opts: {
   const plannable: Task[] = [];
   for (const t of candidates) {
     if (t.estimate_hours == null) missingEstimate.push(t.id);
-    else if (remainingHours(t) <= 0) overEstimate.push(t.id);
+    else if (!isRepeatingTask(t) && remainingHours(t) <= 0) overEstimate.push(t.id);
     else plannable.push(t);
   }
+
+  // Work units: a normal task, or one week's occurrence of a repeating task.
+  // `earliest` = first day it may be planned (not-before date / repeat window).
+  interface Unit {
+    task: Task;
+    hours: number;
+    due: string | null;
+    earliest: string | null;
+    occurrence?: string;
+  }
+  const weekEnd = days[days.length - 1].date;
+  const units: Unit[] = [];
+  for (const t of plannable) {
+    if (isRepeatingTask(t)) {
+      days.forEach((d, i) => {
+        // Like repeating meetings, repeats skip holidays / days off / weekends.
+        if (baseDays[i].reason || !repeatingTaskDueOn(t, d.date)) return;
+        const start = t.lead_days == null ? weekKey : toDateKey(addDaysTo(d.date, -t.lead_days));
+        units.push({ task: t, hours: t.estimate_hours ?? 0, due: d.date, earliest: start, occurrence: d.date });
+      });
+    } else {
+      if (t.start_date && t.start_date > weekEnd) continue; // not this week yet
+      units.push({ task: t, hours: remainingHours(t), due: t.due_date, earliest: t.start_date });
+    }
+  }
+  const asTask = (u: Unit): Task => (u.occurrence ? { ...u.task, due_date: u.due } : u.task);
+  const occ = (u: Unit) => (u.occurrence ? { occurrence: u.occurrence } : {});
 
   const comparators = rules.map((r) => comparator(r, projectMap));
   const byRules = (a: Task, b: Task) => {
@@ -173,42 +207,44 @@ export function planWeek(opts: {
   };
   // 2a) Tasks moved by hand: the whole remainder goes on that day, even if it doesn't fit.
   const removed: PlanItem[] = [];
-  const isAuto = (t: Task) => !moves[t.id];
-  for (const t of plannable) {
+  const isAuto = (u: Unit) => !moves[u.task.id];
+  for (const u of units) {
+    const t = u.task;
     const target = moves[t.id];
     if (!target) continue;
     if (target === 'removed') {
-      removed.push({ task_id: t.id, hours: remainingHours(t) });
+      removed.push({ task_id: t.id, hours: u.hours, ...occ(u) });
       continue;
     }
     const i = days.findIndex((d) => d.date === target);
     if (i < 0) continue; // a move saved for another week: ignore
-    days[i].items.push({ task_id: t.id, hours: remainingHours(t), moved: true });
-    left[i] = round(left[i] - remainingHours(t));
-    if (t.due_date && target > t.due_date) late.push(t.id);
+    days[i].items.push({ task_id: t.id, hours: u.hours, moved: true, ...occ(u) });
+    left[i] = round(left[i] - u.hours);
+    if (u.due && target > u.due) late.push(t.id);
   }
   days.forEach((day, i) => {
     if (day.date >= todayKey && left[i] < -0.001) overbooked.push(day.date);
     left[i] = Math.max(0, left[i]);
   });
 
-  const pinned = plannable.filter((t) => isAuto(t) && t.pinned_week === weekKey).sort(byRules);
-  const rest = plannable.filter((t) => isAuto(t) && t.pinned_week !== weekKey).sort(byRules);
+  const byUnitRules = (a: Unit, b: Unit) => byRules(asTask(a), asTask(b));
+  const pinned = units.filter((u) => isAuto(u) && u.task.pinned_week === weekKey).sort(byUnitRules);
+  const rest = units.filter((u) => isAuto(u) && u.task.pinned_week !== weekKey).sort(byUnitRules);
 
-
-  for (const task of [...pinned, ...rest]) {
-    let need = remainingHours(task);
+  for (const u of [...pinned, ...rest]) {
+    let need = u.hours;
     let lastDay: string | null = null;
     for (let i = 0; i < days.length && need > 0.001; i++) {
       if (left[i] <= 0.001) continue;
+      if (u.earliest && days[i].date < u.earliest) continue;
       const hours = round(Math.min(need, left[i]));
-      days[i].items.push({ task_id: task.id, hours });
+      days[i].items.push({ task_id: u.task.id, hours, ...occ(u) });
       left[i] = round(left[i] - hours);
       need = round(need - hours);
       lastDay = days[i].date;
     }
-    if (need > 0.001) overflow.push({ task_id: task.id, hours: need });
-    if (task.due_date && lastDay && lastDay > task.due_date) late.push(task.id);
+    if (need > 0.001) overflow.push({ task_id: u.task.id, hours: need, ...occ(u) });
+    if (u.due && lastDay && lastDay > u.due) late.push(u.task.id);
   }
 
   const capacity = round(days.reduce((s, d) => s + d.capacity, 0));

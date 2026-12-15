@@ -204,3 +204,9 @@ alter table week_plans add column if not exists excluded jsonb not null default 
 -- See migrations/2026-12-plan-moves.sql
 -- Manual moves in Plan my week (Dec 2026): { "<task_id>": "YYYY-MM-DD" | "removed" }
 alter table week_plans add column if not exists moves jsonb not null default '{}';
+
+-- See migrations/2026-12-task-scheduling.sql
+-- Task scheduling (Dec 2026)
+alter table tasks add column if not exists start_date date;   -- optional "not before" date
+alter table tasks add column if not exists lead_days int;     -- repeating tasks: can start N days before the due weekday (null = any day that week)
+alter table tasks add column if not exists done_dates text;   -- repeating tasks: occurrences done, 'YYYY-MM-DD,YYYY-MM-DD'

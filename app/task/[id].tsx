@@ -32,7 +32,7 @@ import {
   getTask,
   listProjects,
   listSessionsForTask,
-  markTaskDone,
+  markOccurrenceDone, markTaskDone,
   startTimer,
   stopTimer,
   updateTask,
@@ -42,7 +42,9 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { formatMeetingTime, formatRepeat, isMeeting, meetingHours, occursOn } from '../../lib/meetings';
+import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
+import { getCachedWorkSettings } from '../../lib/workSettings';
+import { isWorkDay, fromDateKey } from '../../lib/workCalendar';
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -138,6 +140,10 @@ export function TaskDetail({
     }
     refresh();
   }
+
+  const nextDue = task
+    ? nextOpenOccurrence(task, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d)))
+    : null;
 
   async function handleMarkDone() {
     hapticSuccess();
@@ -264,7 +270,7 @@ export function TaskDetail({
             </>
           )}
 
-          <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : 'Due date'}</Text>
+          <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : meeting.repeat.length ? 'First due date' : 'Due date'}</Text>
           <View style={styles.dueDateRow}>
             <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
               <Text style={{ color: c.text }}>
@@ -326,8 +332,18 @@ export function TaskDetail({
                 ) : null;
               })()}
             </View>
+          ) : isRepeatingTask(task) ? (
+            <View style={styles.meetingBox}>
+              <Text style={styles.meetingTitle}>🔁 {formatRepeat(task)} · {formatLead(task)}</Text>
+              <Text style={styles.metaText}>
+                {nextDue ? `Next due ${formatDueDate(nextDue)}` : 'No open occurrence'}
+              </Text>
+            </View>
           ) : (
-            task.due_date && <Text style={styles.metaText}>Due {formatDueDate(task.due_date)}</Text>
+            <>
+              {task.due_date && <Text style={styles.metaText}>Due {formatDueDate(task.due_date)}</Text>}
+              {task.start_date && <Text style={styles.metaText}>Not before {formatDateDMY(task.start_date)}</Text>}
+            </>
           )}
           {task.estimate_hours != null && (
             <Text style={styles.metaText}>
@@ -336,7 +352,7 @@ export function TaskDetail({
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
 
-          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && (() => {
+          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && !isRepeatingTask(task) && (() => {
             const thisWeek = toDateKey(startOfWeek(new Date()));
             const nextWeek = toDateKey(startOfWeek(new Date(Date.now() + 7 * 86400000)));
             const pinTo = async (week: string | null) => {
@@ -374,11 +390,29 @@ export function TaskDetail({
             </Pressable>
           </View>
 
-          {task.status !== 'done' && task.status !== 'cancelled' && (
+          {task.status !== 'done' && task.status !== 'cancelled' && isRepeatingTask(task) ? (
+            <>
+              {nextDue && (
+                <Pressable
+                  style={styles.doneButton}
+                  onPress={async () => {
+                    hapticSuccess();
+                    await markOccurrenceDone(db, task, nextDue);
+                    refresh();
+                  }}
+                >
+                  <Text style={styles.doneButtonText}>Done for {formatDateDMY(nextDue).slice(0, 5)}</Text>
+                </Pressable>
+              )}
+              <Pressable onPress={handleMarkDone} style={{ alignSelf: 'center', marginTop: 10 }}>
+                <Text style={styles.metaText}>End the series (mark whole task done)</Text>
+              </Pressable>
+            </>
+          ) : task.status !== 'done' && task.status !== 'cancelled' ? (
             <Pressable style={styles.doneButton} onPress={handleMarkDone}>
               <Text style={styles.doneButtonText}>Mark as Done</Text>
             </Pressable>
-          )}
+          ) : null}
 
           <Text style={styles.sectionTitle}>Time Sessions</Text>
           {sessions.length === 0 ? (

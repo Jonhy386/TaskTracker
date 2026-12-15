@@ -1,6 +1,11 @@
 import { useFocusEffect, useRouter } from "expo-router";
 import { useRemoteRefresh } from '../../lib/remoteChanges';
-import { formatMeetingTime, formatRepeat } from "../../lib/meetings";
+import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../../lib/meetings";
+import { formatDateDMY } from "../../lib/format";
+import { getCachedWorkSettings } from "../../lib/workSettings";
+import { fromDateKey, isWorkDay } from "../../lib/workCalendar";
+
+const skipNonWork = (d: string) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d));
 import { useSQLiteContext } from "expo-sqlite";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -23,6 +28,7 @@ import {
   getRunningSession,
   listProjects,
   listTasks,
+  markOccurrenceDone,
   markTaskDone,
   stopTimer,
 } from "../../lib/queries";
@@ -132,7 +138,10 @@ export default function TasksScreen() {
 
   async function handleComplete(task: Task) {
     hapticSuccess();
-    await markTaskDone(db, task.id);
+    // Repeating task: Done closes this week's occurrence, not the whole series.
+    const next = isRepeatingTask(task) ? nextOpenOccurrence(task, skipNonWork) : null;
+    if (next) await markOccurrenceDone(db, task, next);
+    else await markTaskDone(db, task.id);
     reload();
   }
 
@@ -248,9 +257,13 @@ export default function TasksScreen() {
                     {project?.name ?? "Unknown project"}
                     {item.task_type === "meeting"
                       ? ` · 🗓 ${item.repeat_days ? formatRepeat(item) : item.due_date ? formatDueDate(item.due_date) : ""} ${formatMeetingTime(item)}`
-                      : item.due_date
-                        ? ` · ${formatDueDate(item.due_date)}`
-                        : ""}
+                      : isRepeatingTask(item)
+                        ? ` · 🔁 ${formatRepeat(item)}${(() => { const n = nextOpenOccurrence(item, skipNonWork); return n ? ` · next ${formatDueDate(n)}` : ""; })()}`
+                        : item.due_date
+                          ? ` · ${formatDueDate(item.due_date)}${item.start_date ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}` : ""}`
+                          : item.start_date
+                            ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}`
+                            : ""}
                     {item.task_type === "meeting"
                       ? ""
                       : item.estimate_hours != null

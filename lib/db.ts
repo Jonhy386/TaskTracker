@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 11;
+  const DATABASE_VERSION = 12;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -185,6 +185,16 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
       ALTER TABLE tasks ADD COLUMN repeat_days TEXT;
     `);
     currentVersion = 11;
+  }
+
+  if (currentVersion === 11) {
+    // Task scheduling: not-before date, repeating-task window and done weeks.
+    await db.execAsync(`
+      ALTER TABLE tasks ADD COLUMN start_date TEXT;
+      ALTER TABLE tasks ADD COLUMN lead_days INTEGER;
+      ALTER TABLE tasks ADD COLUMN done_dates TEXT;
+    `);
+    currentVersion = 12;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

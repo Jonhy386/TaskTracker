@@ -77,6 +77,8 @@ export default function PlanWeekScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [excluded, setExcluded] = useState<string[]>([]);
+  // Meetings are fixed, so they're hidden unless asked for (their hours still count).
+  const [showMeetings, setShowMeetings] = useState(false);
   const [moves, setMoves] = useState<PlanMoves>({});
 
   // --- Drag state ---
@@ -277,6 +279,8 @@ export default function PlanWeekScreen() {
   const days: PlanDay[] = shown.kind === 'none' ? [] : shown.plan.days;
   const overflow: PlanItem[] = shown.kind === 'none' ? [] : shown.plan.overflow;
   const capacity = days.reduce((s, d) => s + d.capacity, 0);
+  const meetingHoursOf = (d: PlanDay) =>
+    Math.round(d.items.filter((i) => i.meeting && !i.excluded).reduce((x, i) => x + i.hours, 0) * 100) / 100;
   const usedHours = (d: PlanDay) => d.items.filter((i) => !i.excluded).reduce((x, i) => x + i.hours, 0);
   const planned = days.filter((d) => d.capacity > 0).reduce((s, d) => s + usedHours(d), 0);
   const draft = shown.kind === 'draft' ? shown.plan : null;
@@ -288,7 +292,8 @@ export default function PlanWeekScreen() {
     const draggable = !item.meeting && !finished && (!day || day.reason !== 'Past');
     const isDragged = drag?.taskId === item.task_id;
     // Works for saved plans too (not only fresh drafts).
-    const isLate = late || (!item.meeting && !!day && !!task?.due_date && day.date > task.due_date);
+    const due = item.occurrence ?? task?.due_date;
+    const isLate = late || (!item.meeting && !!day && !!due && day.date > due);
     return (
       <Pressable
         key={key}
@@ -418,6 +423,9 @@ export default function PlanWeekScreen() {
             <View style={styles.bar}>
               <View style={[styles.barFill, { width: `${capacity ? Math.min(100, (planned / capacity) * 100) : 0}%` }]} />
             </View>
+            <Pressable onPress={() => setShowMeetings((v) => !v)} hitSlop={8} style={{ marginTop: 10 }}>
+              <Text style={styles.link}>{showMeetings ? '🗓 Hide meetings' : '🗓 Show meetings'}</Text>
+            </Pressable>
           </View>
 
           {days
@@ -445,7 +453,12 @@ export default function PlanWeekScreen() {
                     </Text>
                     {over ? <Text style={styles.warn}>  ⚠ overbooked</Text> : null}
                   </Text>
-                  {d.items.map((it, idx) => renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d))}
+                  {!showMeetings && meetingHoursOf(d) > 0 && (
+                    <Text style={styles.free}>🗓 {formatHours(meetingHoursOf(d))} in meetings</Text>
+                  )}
+                  {d.items.map((it, idx) =>
+                    !showMeetings && it.meeting ? null : renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d)
+                  )}
                   {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>Free</Text>}
                 </View>
               );

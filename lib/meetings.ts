@@ -66,3 +66,48 @@ export function formatRepeat(task: Pick<Task, 'repeat_days'>): string {
 }
 
 export const occurrenceKey = (taskId: string, date: string) => `${taskId}@${date}`;
+
+// --- Repeating tasks (task_type 'task' with repeat_days) ---
+
+export function isRepeatingTask(task: Pick<Task, 'task_type' | 'repeat_days'>): boolean {
+  return task.task_type !== 'meeting' && !!task.repeat_days;
+}
+
+export function doneDates(task: Pick<Task, 'done_dates'>): Set<string> {
+  return new Set((task.done_dates ?? '').split(',').filter(Boolean));
+}
+
+/** Is there an open occurrence of this repeating task due on `date`? */
+export function repeatingTaskDueOn(task: Task, date: string): boolean {
+  if (!isRepeatingTask(task) || !task.due_date || date < task.due_date) return false;
+  if (task.status === 'done' || task.status === 'cancelled' || doneDates(task).has(date)) return false;
+  const [y, m, d] = date.split('-').map(Number);
+  const js = new Date(y, m - 1, d).getDay();
+  return repeatDays(task).includes(js === 0 ? 7 : js);
+}
+
+export function formatLead(task: Pick<Task, 'lead_days'>): string {
+  if (task.lead_days == null) return 'any day that week';
+  if (task.lead_days === 0) return 'on the day';
+  return `from ${task.lead_days} day${task.lead_days > 1 ? 's' : ''} before`;
+}
+
+/**
+ * First occurrence of a repeating task that isn't done yet (its real due date).
+ * `skip` leaves out days with no work (holidays / days off), like the planner does.
+ */
+export function nextOpenOccurrence(task: Task, skip?: (date: string) => boolean): string | null {
+  if (!isRepeatingTask(task) || !task.due_date) return null;
+  const [y, m, d] = task.due_date.split('-').map(Number);
+  for (let i = 0; i < 400; i++) {
+    const dt = new Date(y, m - 1, d + i);
+    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    if (repeatingTaskDueOn(task, key) && !skip?.(key)) return key;
+  }
+  return null;
+}
+
+/** The due date to show / check: next open occurrence for repeating tasks. */
+export function effectiveDue(task: Task, skip?: (date: string) => boolean): string | null {
+  return isRepeatingTask(task) ? nextOpenOccurrence(task, skip) : task.due_date;
+}

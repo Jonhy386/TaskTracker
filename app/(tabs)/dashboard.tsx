@@ -5,12 +5,13 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDateDMY, formatHours } from '../../lib/format';
 import { remainingHours } from '../../lib/planner';
+import { effectiveDue, isRepeatingTask } from '../../lib/meetings';
 import { getDayProjectTotals, listProjects, listTasks } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan, type SavedWeekPlan } from '../../lib/weekPlans';
-import { isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
+import { fromDateKey, isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
 import { useIsDesktop } from '../../lib/useDesktop';
 
@@ -123,7 +124,10 @@ export default function DashboardScreen() {
 
     // Meetings are fixed slots, not deliverables: no overdue / estimate checks.
     const open = tasks.filter((t) => (t.status === 'not_started' || t.status === 'in_progress') && t.task_type !== 'meeting');
-    const openWork = open.filter((t) => isWork(t.project_id) && !projects.get(t.project_id)?.is_closed);
+    const skip = (d: string) => !isWorkDay(settings, fromDateKey(d));
+    const openWork = open
+      .filter((t) => isWork(t.project_id) && !projects.get(t.project_id)?.is_closed)
+      .map((t) => (isRepeatingTask(t) ? { ...t, due_date: effectiveDue(t, skip) } : t));
     const byDue = (a: Task, b: Task) => (a.due_date ?? '').localeCompare(b.due_date ?? '');
 
     const planItems = plan ? plan.days.flatMap((d) => d.items) : [];
@@ -145,7 +149,7 @@ export default function DashboardScreen() {
       overdue: openWork.filter((t) => t.due_date && t.due_date < todayKey).sort(byDue),
       dueThisWeek: openWork.filter((t) => t.due_date && t.due_date >= todayKey && t.due_date <= weekEnd).sort(byDue),
       noEstimate: openWork.filter((t) => t.estimate_hours == null),
-      overEstimate: openWork.filter((t) => t.estimate_hours != null && remainingHours(t) <= 0),
+      overEstimate: openWork.filter((t) => !isRepeatingTask(t) && t.estimate_hours != null && remainingHours(t) <= 0),
       openWork,
       byProject: [...perProject.entries()]
         .map(([id, hours]) => ({ project: projects.get(id)!, hours: round1(hours) }))
