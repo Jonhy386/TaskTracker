@@ -527,3 +527,30 @@ export async function deleteIdea(db: SQLiteDatabase, id: string): Promise<void> 
   await db.runAsync('DELETE FROM ideas WHERE id = ?', id);
   await enqueueSync(db, 'ideas', id, 'delete');
 }
+
+// --- Dashboard ---
+
+export interface DayProjectTotal {
+  day: string;
+  project_id: string | null;
+  total_seconds: number;
+}
+
+/** Logged seconds per local day and project, for a date range (inclusive). */
+export async function getDayProjectTotals(
+  db: SQLiteDatabase,
+  startDay: string,
+  endDay: string
+): Promise<DayProjectTotal[]> {
+  return db.getAllAsync<DayProjectTotal>(
+    `
+    SELECT date(start_time, 'localtime') as day, project_id, SUM(duration_seconds) as total_seconds
+    FROM time_sessions
+    WHERE duration_seconds IS NOT NULL
+      AND date(start_time, 'localtime') BETWEEN ? AND ?
+    GROUP BY day, project_id
+  `,
+    startDay,
+    endDay
+  );
+}
