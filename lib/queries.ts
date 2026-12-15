@@ -187,6 +187,18 @@ export async function updateTask(
     id
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
+  if (fields.project_id) {
+    // Logged time follows the task, so per-project totals stay right.
+    const moved = await db.getAllAsync<{ id: string }>(
+      'SELECT id FROM time_sessions WHERE task_id = ? AND project_id != ?',
+      id,
+      fields.project_id
+    );
+    for (const m of moved) {
+      await db.runAsync('UPDATE time_sessions SET project_id = ? WHERE id = ?', fields.project_id, m.id);
+      await enqueueSync(db, 'time_sessions', m.id, 'upsert');
+    }
+  }
 }
 
 export async function deleteTask(db: SQLiteDatabase, id: string): Promise<void> {
@@ -522,14 +534,30 @@ export async function listUncategorizedSessions(db: SQLiteDatabase): Promise<Tim
   );
 }
 
-export async function assignSessionToTask(
+// Moves a time entry to another project and/or task (null = project only).
+// A given task decides the project. Recomputes both tasks' totals.
+export async function moveSession(
   db: SQLiteDatabase,
   sessionId: string,
-  taskId: string
+  projectId: string,
+  taskId: string | null
 ): Promise<void> {
-  await db.runAsync('UPDATE time_sessions SET task_id = ? WHERE id = ?', taskId, sessionId);
+  const session = await getSessionById(db, sessionId);
+  if (!session) return;
+  if (taskId) {
+    const task = await getTask(db, taskId);
+    if (task) projectId = task.project_id;
+  }
+  if (session.project_id === projectId && session.task_id === taskId) return;
+  await db.runAsync(
+    'UPDATE time_sessions SET project_id = ?, task_id = ? WHERE id = ?',
+    projectId,
+    taskId,
+    sessionId
+  );
   await enqueueSync(db, 'time_sessions', sessionId, 'upsert');
-  await recomputeTotalTime(db, taskId);
+  if (session.task_id && session.task_id !== taskId) await recomputeTotalTime(db, session.task_id);
+  if (taskId) await recomputeTotalTime(db, taskId);
 }
 
 // Edits a stopped session's start/end time and recomputes duration + the

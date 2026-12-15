@@ -109,12 +109,8 @@ export default function RootLayout() {
           <Stack.Screen name="plan-week" options={{ title: 'Plan my week' }} />
           <Stack.Screen name="log-time" options={{ title: 'Log Time' }} />
           <Stack.Screen
-            name="categorize-session"
-            options={{ title: 'Categorize Time', presentation: 'modal' }}
-          />
-          <Stack.Screen
             name="edit-session"
-            options={{ title: 'Edit Time', presentation: 'modal' }}
+            options={{ title: 'Time Entry', presentation: 'modal' }}
           />
         </Stack>
         </View>

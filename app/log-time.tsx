@@ -140,7 +140,7 @@ export default function LogTimeScreen() {
                   <Text style={styles.actionText}>Edit</Text>
                 </Pressable>
                 <Pressable
-                  onPress={() => router.push(`/categorize-session?sessionId=${item.id}`)}
+                  onPress={() => router.push(`/edit-session?sessionId=${item.id}`)}
                   hitSlop={8}
                 >
                   <Text style={styles.categorizeText}>Categorize</Text>
