@@ -9,10 +9,19 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan, type SavedWeekPlan } from '../../lib/weekPlans';
-import { startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
+import { isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
 
 const TREND_WEEKS = 6;
+const TREND_DAYS = 6;
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+interface TrendPoint {
+  key: string;
+  label: string;
+  logged: number;
+  capacity: number;
+}
 const round1 = (h: number) => Math.round(h * 10) / 10;
 
 function addDays(d: Date, n: number) {
@@ -38,6 +47,8 @@ interface Data {
   openWork: Task[];
   byProject: { project: Project; hours: number }[];
   trend: { weekStart: string; logged: number; capacity: number }[];
+  /** Last work days up to today (weekends, holidays, days off skipped). */
+  dayTrend: TrendPoint[];
   projects: Map<string, Project>;
 }
 
@@ -48,6 +59,7 @@ export default function DashboardScreen() {
   const styles = useMemo(() => createStyles(c), [c]);
   const { session } = useSession();
   const [data, setData] = useState<Data | null>(null);
+  const [trendMode, setTrendMode] = useState<'weeks' | 'days'>('weeks');
 
   const load = useCallback(async () => {
     const now = new Date();
@@ -85,6 +97,22 @@ export default function DashboardScreen() {
     }
     trend.forEach((w) => (w.logged = round1(w.logged)));
 
+    const workByDay = new Map<string, number>();
+    for (const row of totals) {
+      if (isWork(row.project_id)) workByDay.set(row.day, (workByDay.get(row.day) ?? 0) + (row.total_seconds ?? 0) / 3600);
+    }
+    const dayTrend: TrendPoint[] = [];
+    for (let d = new Date(now); dayTrend.length < TREND_DAYS && d >= firstMonday; d = addDays(d, -1)) {
+      if (!isWorkDay(settings, d)) continue;
+      const key = toDateKey(d);
+      dayTrend.unshift({
+        key,
+        label: `${WEEKDAY[d.getDay()]} ${d.getDate()}`,
+        logged: round1(workByDay.get(key) ?? 0),
+        capacity: settings.hoursPerDay,
+      });
+    }
+
     const week = workWeek(settings, now);
     const capacitySoFar = week.days.filter((d) => d.date <= todayKey).reduce((s, d) => s + d.hours, 0);
 
@@ -118,6 +146,7 @@ export default function DashboardScreen() {
         .filter((x) => x.project && x.hours > 0)
         .sort((a, b) => b.hours - a.hours),
       trend,
+      dayTrend,
       projects,
     });
   }, [db, session]);
@@ -160,7 +189,13 @@ export default function DashboardScreen() {
   const pct = (a: number, b: number) => (b > 0 ? Math.min(100, (a / b) * 100) : 0);
   const atRisk = [...data.overdue, ...data.dueThisWeek].slice(0, 5);
   const maxProject = Math.max(1, ...data.byProject.map((p) => p.hours));
-  const maxTrend = Math.max(1, ...data.trend.map((w) => Math.max(w.logged, w.capacity)));
+  const points: TrendPoint[] =
+    trendMode === 'weeks'
+      ? data.trend.map((w) => ({ key: w.weekStart, label: formatDateDMY(w.weekStart).slice(0, 5), logged: w.logged, capacity: w.capacity }))
+      : data.dayTrend;
+  const maxTrend = Math.max(1, ...points.map((w) => Math.max(w.logged, w.capacity)));
+  const isCurrent = (p: TrendPoint, i: number) =>
+    trendMode === 'weeks' ? i === points.length - 1 : p.key === data.todayKey;
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -272,12 +307,23 @@ export default function DashboardScreen() {
 
       {/* Trend */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Work hours · last {TREND_WEEKS} weeks</Text>
+        <View style={styles.cardHeader}>
+          <Text style={styles.cardTitle}>
+            Work hours · last {trendMode === 'weeks' ? `${TREND_WEEKS} weeks` : `${TREND_DAYS} work days`}
+          </Text>
+          <View style={styles.toggle}>
+            {(['weeks', 'days'] as const).map((m) => (
+              <Pressable key={m} onPress={() => setTrendMode(m)} style={[styles.toggleItem, trendMode === m && styles.toggleItemOn]}>
+                <Text style={[styles.toggleText, trendMode === m && styles.toggleTextOn]}>{m === 'weeks' ? 'Weeks' : 'Days'}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
         <View style={styles.trend}>
-          {data.trend.map((w, i) => {
-            const current = i === data.trend.length - 1;
+          {points.map((w, i) => {
+            const current = isCurrent(w, i);
             return (
-              <View key={w.weekStart} style={styles.trendCol}>
+              <View key={w.key} style={styles.trendCol}>
                 <Text style={styles.trendValue}>{w.logged > 0 || current ? formatHours(w.logged) : ''}</Text>
                 <View style={styles.trendPlot}>
                   {w.capacity > 0 && (
@@ -292,7 +338,7 @@ export default function DashboardScreen() {
                   />
                 </View>
                 <Text style={[styles.trendLabel, current && styles.trendLabelCurrent]}>
-                  {formatDateDMY(w.weekStart).slice(0, 5)}
+                  {w.label}
                 </Text>
               </View>
             );
@@ -391,5 +437,10 @@ function createStyles(c: ThemeColors) {
     trendBarCurrent: { backgroundColor: c.link },
     trendLabel: { color: c.textMuted, fontSize: 11, marginTop: 4 },
     trendLabelCurrent: { color: c.text, fontWeight: '600' },
+    toggle: { flexDirection: 'row', backgroundColor: c.surfaceAlt, borderRadius: 8, padding: 2 },
+    toggleItem: { paddingHorizontal: 10, paddingVertical: 3, borderRadius: 6 },
+    toggleItemOn: { backgroundColor: c.background },
+    toggleText: { fontSize: 12, lineHeight: 16, color: c.textSecondary },
+    toggleTextOn: { color: c.text, fontWeight: '600' },
   });
 }

@@ -83,6 +83,12 @@ export function holidayName(date: Date): string | undefined {
   return holidaysForYear(date.getFullYear()).get(toDateKey(date));
 }
 
+/** True if `date` is a work day: a work weekday, not a holiday, not a day off. */
+export function isWorkDay(settings: WorkSettings, date: Date): boolean {
+  const isoDay = date.getDay() === 0 ? 7 : date.getDay();
+  return settings.workDays.includes(isoDay) && !holidayName(date) && !settings.daysOff.includes(toDateKey(date));
+}
+
 /** Monday 00:00 of the week containing `date`. */
 export function startOfWeek(date: Date): Date {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
