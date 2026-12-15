@@ -19,8 +19,8 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   workDays: [1, 2, 3, 4, 5],
   daysOff: [],
   dayStart: '09:00',
-  lunchStart: '13:00',
-  lunchEnd: '14:00',
+  lunchStart: '12:30',
+  lunchEnd: '13:30',
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');

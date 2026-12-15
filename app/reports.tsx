@@ -5,10 +5,18 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatDateDMY, formatDuration } from '../lib/format';
+import { showAlert } from '../lib/alert';
+import { computeGaps, type Gap } from '../lib/gaps';
+import { formatMin } from '../lib/timeline';
+import { useSession } from '../lib/useSession';
+import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 import {
   getTaskTimeForDay,
   getDayProjectTotals,
+  listNotWorkingOverlapping,
   listProjects,
+  listSessionsOverlapping,
+  markNotWorking,
   type TaskTimeForDay,
 } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
@@ -51,6 +59,9 @@ export default function ReportsScreen() {
   const [tasks, setTasks] = useState<TaskTimeForDay[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [weekTotals, setWeekTotals] = useState<Record<string, number>>({});
+  const [gaps, setGaps] = useState<Gap[]>([]);
+  const { session } = useSession();
+  const userId = session?.user.id;
 
   const dayString = toDateString(selectedDate);
   const weekStart = getWeekStart(selectedDate);
@@ -66,6 +77,16 @@ export default function ReportsScreen() {
       const work = new Set(projectRows.filter((p) => p.kind === 'work').map((p) => p.id));
       setTasks(taskRows.filter((t) => t.project_id && work.has(t.project_id)));
       setProjects(projectRows);
+
+      // Untracked gaps inside working hours (any project's entries count).
+      const from = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
+      const to = addDays(from, 1);
+      const [settings, sessions, notWorking] = await Promise.all([
+        userId ? loadWorkSettings(userId) : Promise.resolve(getCachedWorkSettings()),
+        listSessionsOverlapping(db, from.toISOString(), to.toISOString()),
+        listNotWorkingOverlapping(db, from.toISOString(), to.toISOString()),
+      ]);
+      setGaps(computeGaps(settings, dayString, sessions, notWorking));
     } else {
       const [rows, projectRows] = await Promise.all([
         getDayProjectTotals(db, toDateString(weekStart), toDateString(addDays(weekStart, 6))),
@@ -80,7 +101,7 @@ export default function ReportsScreen() {
       setWeekTotals(map);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [db, mode, dayString, toDateString(weekStart)]);
+  }, [db, mode, dayString, toDateString(weekStart), userId]);
 
   useRemoteRefresh(reload);
 
@@ -89,6 +110,31 @@ export default function ReportsScreen() {
       reload();
     }, [reload])
   );
+
+  const hhmm = (d: Date) => formatMin(d.getHours() * 60 + d.getMinutes());
+
+  function handleGap(gap: Gap) {
+    const start = gap.start.toISOString();
+    const end = gap.end.toISOString();
+    const notWorking = async () => {
+      await markNotWorking(db, start, end);
+      reload();
+    };
+    if (gap.wholeDay) {
+      showAlert('Day off', 'Mark the whole day as not working?', [
+        { text: 'Not working', onPress: notWorking },
+        { text: 'Other options', onPress: () => handleGap({ ...gap, wholeDay: false }) },
+        { text: 'Cancel', style: 'cancel' },
+      ]);
+      return;
+    }
+    showAlert(`Untracked ${hhmm(gap.start)}–${hhmm(gap.end)}`, undefined, [
+      { text: 'Assign to a task', onPress: () => router.push({ pathname: '/edit-session', params: { start, end } }) },
+      { text: 'Not working', onPress: notWorking },
+      { text: 'Split', onPress: () => router.push({ pathname: '/split-time', params: { start, end } }) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const totalSeconds = tasks.reduce((sum, t) => sum + t.total_seconds, 0);
@@ -156,7 +202,28 @@ export default function ReportsScreen() {
             contentContainerStyle={styles.listContent}
             data={tasks}
             keyExtractor={(t) => t.task_id ?? `uncategorized-${t.project_id}`}
-            ListEmptyComponent={<Text style={styles.emptyText}>No time tracked on this day.</Text>}
+            ListHeaderComponent={
+              gaps.length > 0 ? (
+                <View style={styles.gapList}>
+                  {gaps.map((g) => (
+                    <Pressable key={g.start.toISOString()} style={[styles.row, styles.gapRow]} onPress={() => handleGap(g)}>
+                      <View style={[styles.colorDot, styles.gapDot]} />
+                      <View style={styles.taskInfo}>
+                        <Text style={styles.gapTitle}>
+                          {g.wholeDay ? 'Untracked day off' : 'Untracked'} {hhmm(g.start)}–{hhmm(g.end)}
+                        </Text>
+                      </View>
+                      <Text style={styles.gapDuration}>
+                        {formatDuration(Math.round((g.end.getTime() - g.start.getTime()) / 1000))}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null
+            }
+            ListEmptyComponent={
+              gaps.length > 0 ? null : <Text style={styles.emptyText}>No time tracked on this day.</Text>
+            }
             renderItem={({ item }) => {
               const project = projectById.get(item.project_id);
               const isUncategorized = item.task_id === null;
@@ -284,6 +351,11 @@ function createStyles(c: ThemeColors) {
     uncategorizedTitle: { fontStyle: 'italic', color: c.textSecondary },
     taskMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
     durationText: { fontSize: 14, fontWeight: '600', color: c.text },
+    gapList: { marginBottom: 8 },
+    gapRow: { backgroundColor: 'transparent', borderWidth: 1, borderStyle: 'dashed', borderColor: c.border },
+    gapDot: { backgroundColor: c.textMuted },
+    gapTitle: { fontSize: 15, color: c.textMuted },
+    gapDuration: { fontSize: 14, color: c.textMuted },
     weekChart: {
       flexDirection: 'row',
       justifyContent: 'space-between',

@@ -112,6 +112,10 @@ export default function RootLayout() {
             name="edit-session"
             options={{ title: 'Time Entry', presentation: 'modal' }}
           />
+          <Stack.Screen
+            name="split-time"
+            options={{ title: 'Split Time', presentation: 'modal' }}
+          />
         </Stack>
         </View>
         </View>

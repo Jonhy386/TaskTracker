@@ -13,6 +13,7 @@ import {
   listProjects,
   listTasks,
   moveSession,
+  createFinishedSession,
   updateSessionTimes,
 } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
@@ -25,7 +26,10 @@ export default function EditSessionScreen() {
   const router = useRouter();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
+  // sessionId = edit an entry; start + end (no sessionId) = new entry for an untracked gap.
+  const { sessionId, start, end } = useLocalSearchParams<{ sessionId?: string; start?: string; end?: string }>();
+  const isNew = !sessionId;
+  const [isFinished, setIsFinished] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [startTime, setStartTime] = useState(new Date());
   const [endTime, setEndTime] = useState(new Date());
@@ -39,7 +43,7 @@ export default function EditSessionScreen() {
   useEffect(() => {
     (async () => {
       const [row, projectRows, taskRows] = await Promise.all([
-        getSessionById(db, sessionId),
+        sessionId ? getSessionById(db, sessionId) : Promise.resolve(null),
         listProjects(db),
         listTasks(db),
       ]);
@@ -49,13 +53,18 @@ export default function EditSessionScreen() {
         setProjectId(row.project_id);
         setTaskId(row.task_id ?? NO_TASK);
         setOriginalTaskId(row.task_id ?? NO_TASK);
+        setIsFinished(!!row.end_time);
+      } else if (start && end) {
+        setStartTime(new Date(start));
+        setEndTime(new Date(end));
+        setProjectId(projectRows.find((p) => !p.is_closed)?.id ?? '');
       }
       // Closed projects only show if this entry is already in one.
       setProjects(projectRows.filter((p) => !p.is_closed || p.id === row?.project_id));
       setAllTasks(taskRows);
       setLoaded(true);
     })();
-  }, [db, sessionId]);
+  }, [db, sessionId, start, end]);
 
   // Open tasks in the chosen project, plus the entry's current task.
   const tasks = useMemo(
@@ -80,6 +89,12 @@ export default function EditSessionScreen() {
       showAlert('Invalid times', 'End time must be after start time.');
       return;
     }
+    if (isNew) {
+      if (!projectId) return;
+      await createFinishedSession(db, projectId, taskId || null, startTime.toISOString(), endTime.toISOString());
+      router.back();
+      return;
+    }
     await updateSessionTimes(db, sessionId, startTime.toISOString(), endTime.toISOString());
     if (projectId) await moveSession(db, sessionId, projectId, taskId || null);
     router.back();
@@ -96,7 +111,7 @@ export default function EditSessionScreen() {
           style: 'destructive',
           onPress: async () => {
             hapticWarning();
-            await deleteSession(db, sessionId);
+            await deleteSession(db, sessionId!);
             router.back();
           },
         },
@@ -168,9 +183,20 @@ export default function EditSessionScreen() {
         <Text style={styles.saveButtonText}>Save</Text>
       </Pressable>
 
-      <Pressable style={styles.deleteButton} onPress={handleDelete}>
-        <Text style={styles.deleteButtonText}>Delete Entry</Text>
-      </Pressable>
+      {!isNew && isFinished && (
+        <Pressable
+          style={styles.splitButton}
+          onPress={() => router.replace({ pathname: '/split-time', params: { sessionId: sessionId! } })}
+        >
+          <Text style={styles.splitButtonText}>Split entry…</Text>
+        </Pressable>
+      )}
+
+      {!isNew && (
+        <Pressable style={styles.deleteButton} onPress={handleDelete}>
+          <Text style={styles.deleteButtonText}>Delete Entry</Text>
+        </Pressable>
+      )}
     </ScrollView>
   );
 }
@@ -198,6 +224,8 @@ function createStyles(c: ThemeColors) {
       alignItems: 'center',
     },
     saveButtonText: { color: c.accentText, fontWeight: '600', fontSize: 16 },
+    splitButton: { marginTop: 16, alignItems: 'center', paddingVertical: 10, borderWidth: 1, borderColor: c.border, borderRadius: 10 },
+    splitButtonText: { color: c.link, fontWeight: '600', fontSize: 15 },
     deleteButton: { marginTop: 16, alignItems: 'center', paddingVertical: 8 },
     deleteButtonText: { color: c.danger, fontWeight: '600', fontSize: 14 },
   });

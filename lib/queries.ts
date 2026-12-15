@@ -11,6 +11,7 @@ import type {
   Task,
   TaskStatus,
   TimeSession,
+  NotWorking,
 } from './types';
 
 // --- Projects ---
@@ -769,4 +770,85 @@ export async function markOccurrenceDone(db: SQLiteDatabase, task: Task, date: s
   const dates = new Set((task.done_dates ?? '').split(',').filter(Boolean));
   dates.add(date);
   await updateTask(db, task.id, { done_dates: [...dates].sort().join(',') });
+}
+
+// --- Untracked gaps ---
+
+/** Sessions overlapping [from, to) (ISO), running ones included. */
+export async function listSessionsOverlapping(
+  db: SQLiteDatabase,
+  from: string,
+  to: string
+): Promise<TimeSession[]> {
+  const rows = await db.getAllAsync<TimeSession>(
+    'SELECT * FROM time_sessions WHERE start_time < ? ORDER BY start_time',
+    to
+  );
+  const fromMs = new Date(from).getTime();
+  return rows.filter((s) => (s.end_time ? new Date(s.end_time).getTime() : Date.now()) > fromMs);
+}
+
+export async function listNotWorkingOverlapping(
+  db: SQLiteDatabase,
+  from: string,
+  to: string
+): Promise<NotWorking[]> {
+  const rows = await db.getAllAsync<NotWorking>('SELECT * FROM not_working WHERE start_time < ?', to);
+  const fromMs = new Date(from).getTime();
+  return rows.filter((r) => new Date(r.end_time).getTime() > fromMs);
+}
+
+export async function markNotWorking(db: SQLiteDatabase, start: string, end: string): Promise<void> {
+  const id = generateId();
+  await db.runAsync('INSERT INTO not_working (id, start_time, end_time) VALUES (?, ?, ?)', id, start, end);
+  await enqueueSync(db, 'not_working', id, 'upsert');
+}
+
+/** A finished time entry for a gap; adds to the task's logged time. */
+export async function createFinishedSession(
+  db: SQLiteDatabase,
+  projectId: string,
+  taskId: string | null,
+  start: string,
+  end: string
+): Promise<string> {
+  if (taskId) {
+    const task = await getTask(db, taskId);
+    if (task) projectId = task.project_id;
+  }
+  const id = generateId();
+  const duration = Math.max(0, Math.round((new Date(end).getTime() - new Date(start).getTime()) / 1000));
+  await db.runAsync(
+    'INSERT INTO time_sessions (id, task_id, project_id, start_time, end_time, duration_seconds) VALUES (?, ?, ?, ?, ?, ?)',
+    id,
+    taskId,
+    projectId,
+    start,
+    end,
+    duration
+  );
+  await enqueueSync(db, 'time_sessions', id, 'upsert');
+  if (taskId) await recomputeTotalTime(db, taskId);
+  return id;
+}
+
+export interface SplitPiece {
+  start: string;
+  end: string;
+  projectId: string;
+  taskId: string | null;
+}
+
+/**
+ * Splits a finished entry into pieces (cut times inside it). The first piece
+ * keeps the entry's id; the others become new entries. Total time is unchanged
+ * because the pieces tile the original range.
+ */
+export async function splitSession(db: SQLiteDatabase, sessionId: string, pieces: SplitPiece[]): Promise<void> {
+  const session = await getSessionById(db, sessionId);
+  if (!session || !session.end_time || pieces.length === 0) return;
+  const [first, ...rest] = pieces;
+  await updateSessionTimes(db, sessionId, first.start, first.end);
+  await moveSession(db, sessionId, first.projectId, first.taskId);
+  for (const p of rest) await createFinishedSession(db, p.projectId, p.taskId, p.start, p.end);
 }

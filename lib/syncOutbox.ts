@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-export const SYNCED_TABLES = ['projects', 'tasks', 'ideas', 'time_sessions'] as const;
+export const SYNCED_TABLES = ['projects', 'tasks', 'ideas', 'time_sessions', 'not_working'] as const;
 export type SyncTable = (typeof SYNCED_TABLES)[number];
 export type SyncOp = 'upsert' | 'delete';
 

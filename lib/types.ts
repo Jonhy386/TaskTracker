@@ -54,6 +54,13 @@ export interface TimeSession {
   paused?: number;
 }
 
+/** A stretch of working hours marked "Not working" (hides it as a gap). */
+export interface NotWorking {
+  id: string;
+  start_time: string;
+  end_time: string;
+}
+
 export interface PendingCapture {
   id: string;
   raw_text: string;

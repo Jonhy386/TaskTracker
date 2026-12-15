@@ -195,6 +195,8 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         duration_seconds: row.duration_seconds,
         paused: !!row.paused,
       };
+    case 'not_working':
+      return { id: row.id, user_id: userId, start_time: row.start_time, end_time: row.end_time };
   }
 }
 
@@ -260,6 +262,14 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.end_time,
         row.duration_seconds,
         row.paused ? 1 : 0
+      );
+      return;
+    case 'not_working':
+      await db.runAsync(
+        'INSERT OR REPLACE INTO not_working (id, start_time, end_time) VALUES (?, ?, ?)',
+        row.id,
+        row.start_time,
+        row.end_time
       );
       return;
   }
