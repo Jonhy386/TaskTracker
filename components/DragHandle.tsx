@@ -9,9 +9,9 @@ export function DragHandle({
   onEnd,
   color,
 }: {
-  /** y in window coordinates */
-  onStart: (y: number) => void;
-  onMove: (y: number) => void;
+  /** y (and x) in window coordinates */
+  onStart: (y: number, x: number) => void;
+  onMove: (y: number, x: number) => void;
   /** dropped = false when the gesture was interrupted */
   onEnd: (dropped: boolean) => void;
   color: string;
@@ -26,8 +26,8 @@ export function DragHandle({
       onMoveShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponderCapture: () => true,
       onPanResponderTerminationRequest: () => false,
-      onPanResponderGrant: (e) => cb.current.onStart(e.nativeEvent.pageY),
-      onPanResponderMove: (e) => cb.current.onMove(e.nativeEvent.pageY),
+      onPanResponderGrant: (e) => cb.current.onStart(e.nativeEvent.pageY, e.nativeEvent.pageX),
+      onPanResponderMove: (e) => cb.current.onMove(e.nativeEvent.pageY, e.nativeEvent.pageX),
       onPanResponderRelease: () => cb.current.onEnd(true),
       onPanResponderTerminate: () => cb.current.onEnd(false),
     })

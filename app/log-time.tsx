@@ -15,6 +15,7 @@ import {
 } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, TimeSession } from '../lib/types';
+import { useIsDesktop } from '../lib/useDesktop';
 
 export default function LogTimeScreen() {
   const db = useSQLiteContext();
@@ -24,6 +25,8 @@ export default function LogTimeScreen() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [uncategorized, setUncategorized] = useState<TimeSession[]>([]);
+  // Desktop: timers on the left, time to sort out on the right.
+  const isDesktop = useIsDesktop();
 
   const reload = useCallback(async () => {
     const [projectRows, runningSession, uncategorizedRows] = await Promise.all([
@@ -82,6 +85,8 @@ export default function LogTimeScreen() {
         </View>
       )}
 
+      <View style={isDesktop ? styles.columns : styles.flex1}>
+      <View style={isDesktop ? styles.col : undefined}>
       <Text style={styles.sectionTitle}>Start a Timer</Text>
       <FlatList
         data={projects}
@@ -103,6 +108,8 @@ export default function LogTimeScreen() {
         }}
       />
 
+      </View>
+      <View style={isDesktop ? styles.col : styles.flex1}>
       <Text style={styles.sectionTitle}>Uncategorized Time</Text>
       <FlatList
         style={styles.list}
@@ -143,6 +150,8 @@ export default function LogTimeScreen() {
           );
         }}
       />
+      </View>
+      </View>
     </View>
   );
 }
@@ -150,6 +159,9 @@ export default function LogTimeScreen() {
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
+    flex1: { flex: 1 },
+    columns: { flex: 1, flexDirection: 'row', gap: 8, paddingHorizontal: 8 },
+    col: { flex: 1, minWidth: 0 },
     runningBanner: {
       margin: 16,
       marginBottom: 0,

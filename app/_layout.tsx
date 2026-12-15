@@ -15,6 +15,10 @@ import { DATABASE_NAME, migrateDbIfNeeded } from '../lib/db';
 import { useThemeColors } from '../lib/theme';
 import { useSession } from '../lib/useSession';
 
+// Desktop: these use the whole width; other stack screens (forms, settings)
+// stay in a readable centered column.
+const FULL_WIDTH = new Set(['(tabs)', 'plan-week', 'calendar', 'log-time']);
+
 export default function RootLayout() {
   const c = useThemeColors();
   const { session, loading } = useSession();
@@ -74,7 +78,7 @@ export default function RootLayout() {
           screenLayout={
             isDesktop
               ? ({ children, route }) =>
-                  route.name === '(tabs)' ? (
+                  FULL_WIDTH.has(route.name) ? (
                     children
                   ) : (
                     <View style={{ flex: 1, backgroundColor: c.background, alignItems: 'center' }}>

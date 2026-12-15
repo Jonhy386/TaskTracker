@@ -23,6 +23,7 @@ import { useSession } from '../lib/useSession';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
 import { formatMeetingTime, occurrenceKey } from '../lib/meetings';
 import { loadWorkSettings } from '../lib/workSettings';
+import { getAutoZoom, useIsDesktop } from '../lib/useDesktop';
 import {
   loadDefaultRules,
   loadPlannedElsewhere,
@@ -83,8 +84,10 @@ export default function PlanWeekScreen() {
   const [moves, setMoves] = useState<PlanMoves>({});
 
   // --- Drag state ---
-  type Rect = { top: number; bottom: number };
-  const [drag, setDrag] = useState<{ taskId: string; from: string; y: number } | null>(null);
+  // Desktop: the week as day columns side by side (drag works across columns).
+  const isDesktop = useIsDesktop();
+  type Rect = { top: number; bottom: number; left: number; right: number };
+  const [drag, setDrag] = useState<{ taskId: string; from: string; y: number; x: number } | null>(null);
   const [hover, setHover] = useState<string | null>(null); // day date | 'remove'
   const wrapRef = useRef<View>(null);
   const scrollRef = useRef<ScrollView>(null);
@@ -94,6 +97,7 @@ export default function PlanWeekScreen() {
     scrollAtStart: number;
     days: { date: string; rect: Rect }[];
     lastY: number;
+    lastX: number;
   } | null>(null);
   const dayRefs = useRef(new Map<string, View | null>());
 
@@ -177,38 +181,43 @@ export default function PlanWeekScreen() {
   const measure = (v: View | null) =>
     new Promise<Rect | null>((resolve) => {
       if (!v) return resolve(null);
-      v.measureInWindow((_x, y, _w, h) => resolve({ top: y, bottom: y + h }));
+      v.measureInWindow((x, y, w, h) => resolve({ top: y, bottom: y + h, left: x, right: x + w }));
     });
 
-  async function startDrag(taskId: string, from: string, y: number) {
-    setDrag({ taskId, from, y });
+  async function startDrag(taskId: string, from: string, y: number, x: number) {
+    setDrag({ taskId, from, y, x });
     const wrap = await measure(wrapRef.current);
     const days: { date: string; rect: Rect }[] = [];
     for (const [date, ref] of dayRefs.current) {
       const rect = await measure(ref);
       if (rect) days.push({ date, rect });
     }
-    dragInfo.current = { wrap: wrap ?? { top: 0, bottom: 9999 }, scrollAtStart: scrollY.current, days, lastY: y };
+    dragInfo.current = { wrap: wrap ?? { top: 0, bottom: 9999, left: 0, right: 9999 }, scrollAtStart: scrollY.current, days, lastY: y, lastX: x };
   }
 
-  function targetAt(y: number): string | null {
+  function targetAt(y: number, x: number): string | null {
     const info = dragInfo.current;
     if (!info) return null;
     if (y > info.wrap.bottom - REMOVE_ZONE) return 'remove';
     const shift = scrollY.current - info.scrollAtStart;
-    const hit = info.days.find((d) => y >= d.rect.top - shift && y <= d.rect.bottom - shift);
+    const hit = info.days.find(
+      (d) => y >= d.rect.top - shift && y <= d.rect.bottom - shift && x >= d.rect.left && x <= d.rect.right
+    );
     return hit?.date ?? null;
   }
 
-  function moveDrag(y: number) {
-    if (dragInfo.current) dragInfo.current.lastY = y;
-    setDrag((d) => (d ? { ...d, y } : d));
-    setHover(targetAt(y));
+  function moveDrag(y: number, x: number) {
+    if (dragInfo.current) {
+      dragInfo.current.lastY = y;
+      dragInfo.current.lastX = x;
+    }
+    setDrag((d) => (d ? { ...d, y, x } : d));
+    setHover(targetAt(y, x));
   }
 
   function endDrag(dropped: boolean) {
     const d = drag;
-    const target = dropped && dragInfo.current ? targetAt(dragInfo.current.lastY) : null;
+    const target = dropped && dragInfo.current ? targetAt(dragInfo.current.lastY, dragInfo.current.lastX) : null;
     setDrag(null);
     setHover(null);
     dragInfo.current = null;
@@ -231,7 +240,7 @@ export default function PlanWeekScreen() {
         const next = Math.max(0, scrollY.current + dy);
         scrollRef.current?.scrollTo({ y: next, animated: false });
         scrollY.current = next;
-        setHover(targetAt(y));
+        setHover(targetAt(y, info.lastX));
       }
     }, 16);
     return () => clearInterval(timer);
@@ -302,13 +311,13 @@ export default function PlanWeekScreen() {
     return (
       <Pressable
         key={key}
-        style={[styles.item, isDragged && styles.itemDragging]}
+        style={[styles.item, isDesktop && styles.itemDesktop, isDragged && styles.itemDragging]}
         onPress={() => task && router.push(`/task/${task.id}`)}
       >
         {draggable && (
           <DragHandle
             color={c.textMuted}
-            onStart={(y) => startDrag(item.task_id, from, y)}
+            onStart={(y, x) => startDrag(item.task_id, from, y, x)}
             onMove={moveDrag}
             onEnd={endDrag}
           />
@@ -347,6 +356,304 @@ export default function PlanWeekScreen() {
   const taskTitles = (ids: string[]) =>
     ids.map((id) => taskMap.get(id)).filter((t): t is Task => !!t);
 
+  const weekNav = (
+    <View style={[styles.weekNav, isDesktop && styles.weekNavDesktop]}>
+      <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, -7))}>
+        <Text style={styles.navArrow}>‹</Text>
+      </Pressable>
+      <Text style={styles.weekLabel}>{weekLabel(monday)}</Text>
+      <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, 7))}>
+        <Text style={styles.navArrow}>›</Text>
+      </Pressable>
+    </View>
+  );
+
+  const rulesHeader = (
+    <Pressable style={[styles.rulesHeader, isDesktop && styles.rulesHeaderDesktop]} onPress={() => setShowRules(!showRules)}>
+      <Text style={styles.rulesHeaderText}>
+        Priority: {rules.slice(0, 2).map((r) => PLAN_RULE_LABELS[r].split(' (')[0]).join(' → ')}…
+      </Text>
+      <Text style={styles.link}>{showRules ? 'Hide' : 'Change'}</Text>
+    </Pressable>
+  );
+
+  const rulesBox = showRules && (
+    <View style={[styles.rulesBox, isDesktop && { maxWidth: 560 }]}>
+      <Text style={styles.helper}>📌 Pinned tasks always go first. Then, top rule wins:</Text>
+      {rules.map((r, i) => (
+        <View key={r} style={styles.ruleRow}>
+          <Text style={styles.ruleText}>
+            {i + 1}. {PLAN_RULE_LABELS[r]}
+          </Text>
+          <Pressable hitSlop={8} onPress={() => moveRule(i, -1)} disabled={i === 0}>
+            <Text style={[styles.arrow, i === 0 && styles.arrowOff]}>▲</Text>
+          </Pressable>
+          <Pressable hitSlop={8} onPress={() => moveRule(i, 1)} disabled={i === rules.length - 1}>
+            <Text style={[styles.arrow, i === rules.length - 1 && styles.arrowOff]}>▼</Text>
+          </Pressable>
+        </View>
+      ))}
+      {!rulesAreDefault && (
+        <Pressable onPress={makeDefault}>
+          <Text style={styles.link}>Make this my default order</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+
+  const actions = (
+    <View style={[styles.actions, isDesktop && styles.actionsDesktop]}>
+      <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={() => generate()}>
+        <Text style={styles.buttonPrimaryText}>{shown.kind === 'none' ? 'Generate plan' : 'Regenerate'}</Text>
+      </Pressable>
+      {shown.kind === 'draft' && (
+        <Pressable style={[styles.button, isDesktop && styles.buttonDesktop]} onPress={save} disabled={saving}>
+          <Text style={styles.buttonText}>{saving ? 'Saving…' : 'Save plan'}</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+
+  const status = (
+    <>
+      {shown.kind === 'saved' && (
+        <Text style={styles.helper}>
+          ✓ Saved plan · {new Date(shown.plan.updated_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}
+        </Text>
+      )}
+      {shown.kind === 'draft' && <Text style={styles.helper}>Not saved yet.</Text>}
+    </>
+  );
+
+  const summary = (
+    <View style={[styles.summary, isDesktop && styles.summaryDesktop]}>
+      <Text style={styles.summaryText}>
+        Planned <Text style={styles.bold}>{formatHours(Math.round(planned * 100) / 100)}</Text> of{' '}
+        {formatHours(capacity)} available
+      </Text>
+      <View style={styles.bar}>
+        <View style={[styles.barFill, { width: `${capacity ? Math.min(100, (planned / capacity) * 100) : 0}%` }]} />
+      </View>
+      <Pressable onPress={() => setShowMeetings((v) => !v)} hitSlop={8} style={{ marginTop: isDesktop ? 4 : 10 }}>
+        <Text style={styles.link}>{showMeetings ? '🗓 Hide meetings' : '🗓 Show meetings'}</Text>
+      </Pressable>
+    </View>
+  );
+
+  const visibleDays = days.filter(
+    (d) => d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day')
+  );
+
+  const dayBox = (d: PlanDay) => {
+    const date = fromDateKey(d.date);
+    const used = usedHours(d);
+    const over = d.reason !== 'Past' && used > d.capacity + 0.001;
+    const canDrop = d.reason !== 'Past';
+    const isToday = d.date === toDateKey(new Date());
+    return (
+      <View
+        key={d.date}
+        ref={(r) => {
+          if (canDrop) dayRefs.current.set(d.date, r);
+          else dayRefs.current.delete(d.date);
+        }}
+        style={[
+          styles.day,
+          styles.dropTarget,
+          isDesktop && styles.dayColumn,
+          isDesktop && isToday && styles.dayToday,
+          isDesktop && d.reason === 'Past' && styles.dayPast,
+          hover === d.date && styles.dropHover,
+        ]}
+      >
+        {isDesktop ? (
+          <View style={styles.colHeader}>
+            <Text style={[styles.dayHeader, { marginBottom: 0 }, isToday && { color: c.link }]}>
+              {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
+            </Text>
+            <Text style={[styles.dayMeta, over && styles.warn]}>
+              {d.capacity > 0
+                ? `${formatHours(Math.round(used * 100) / 100)} / ${formatHours(d.capacity)}${over ? ' ⚠' : ''}`
+                : d.reason}
+            </Text>
+            {d.capacity > 0 && (
+              <View style={[styles.bar, { height: 4, marginTop: 6 }]}>
+                <View
+                  style={[
+                    styles.barFill,
+                    { height: 4, width: `${Math.min(100, (used / d.capacity) * 100)}%` },
+                    over && { backgroundColor: c.warning },
+                  ]}
+                />
+              </View>
+            )}
+          </View>
+        ) : (
+          <Text style={styles.dayHeader}>
+            {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
+            <Text style={styles.dayMeta}>
+              {d.capacity > 0
+                ? `  ·  ${formatHours(Math.round(used * 100) / 100)} / ${formatHours(d.capacity)}`
+                : `  ·  ${d.reason}`}
+            </Text>
+            {over ? <Text style={styles.warn}>  ⚠ overbooked</Text> : null}
+          </Text>
+        )}
+        {!showMeetings && meetingHoursOf(d) > 0 && (
+          <Text style={styles.free}>🗓 {formatHours(meetingHoursOf(d))} in meetings</Text>
+        )}
+        {d.items.map((it, idx) =>
+          !showMeetings && it.meeting ? null : renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d)
+        )}
+        {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>Free</Text>}
+      </View>
+    );
+  };
+
+  const extras = (
+    <>
+      {overflow.length > 0 && (
+        <View style={[styles.day, isDesktop && styles.sideBox]}>
+          <Text style={[styles.dayHeader, styles.warn]}>Doesn't fit this week</Text>
+          {overflow.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
+        </View>
+      )}
+
+      {Object.entries(moves).some(([, v]) => v === 'removed') && (
+        <View style={[styles.day, isDesktop && styles.sideBox]}>
+          <Text style={styles.dayHeader}>Removed from this week</Text>
+          {Object.entries(moves)
+            .filter(([, v]) => v === 'removed')
+            .map(([id]) => {
+              const t = taskMap.get(id);
+              if (!t) return null;
+              return (
+                <View key={id} style={styles.item}>
+                  <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+                  <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
+                  <Pressable hitSlop={8} onPress={() => applyMove(id, null)}>
+                    <Text style={styles.link}>Restore</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
+        </View>
+      )}
+
+      {draft && draft.plannedElsewhere.length > 0 && (
+        <View style={[styles.day, isDesktop && styles.sideBox]}>
+          <Text style={styles.dayHeader}>Already planned in another week</Text>
+          {draft.plannedElsewhere.map((it) => {
+            const t = taskMap.get(it.task_id);
+            if (!t) return null;
+            return (
+              <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
+                <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+                <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
+                <Text style={styles.free}>{formatHours(it.hours)}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+      {draft && draft.missingEstimate.length > 0 && (
+        <View style={[styles.day, isDesktop && styles.sideBox]}>
+          <Text style={[styles.dayHeader, styles.warn]}>⚠ No estimate (left out) · {isDesktop ? 'click' : 'tap'} to add one</Text>
+          {taskTitles(draft.missingEstimate).map((t) => (
+            <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
+              <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+              <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      {draft && draft.overEstimate.length > 0 && (
+        <View style={[styles.day, isDesktop && styles.sideBox]}>
+          <Text style={[styles.dayHeader, styles.warn]}>⚠ Estimate used up (left out)</Text>
+          {taskTitles(draft.overEstimate).map((t) => (
+            <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
+              <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+              <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
+      <Text style={styles.helper}>
+        Only Work projects are planned. Drag ≡ to move a task to another day or out of the week (saved
+        straight away). 🗓 Meetings are fixed to their day; {isDesktop ? 'click' : 'tap'} On/Off to leave one out.
+      </Text>
+      {Object.values(moves).some((v) => v !== 'removed') && (
+        <Pressable onPress={() => {
+          const kept = Object.fromEntries(Object.entries(moves).filter(([, v]) => v === 'removed'));
+          setMoves(kept);
+          generate(excluded, kept, true);
+        }}>
+          <Text style={[styles.link, { marginTop: 8 }]}>Undo manual moves</Text>
+        </Pressable>
+      )}
+    </>
+  );
+
+  // Positions from the pointer are in screen pixels; the page may be zoomed (see useAutoZoom).
+  const zoom = getAutoZoom();
+  const overlays = drag && (
+    <>
+      <View
+        pointerEvents="none"
+        style={[
+          styles.ghost,
+          { top: (drag.y - (dragInfo.current?.wrap.top ?? 0)) / zoom - 22 },
+          isDesktop && { left: (drag.x - (dragInfo.current?.wrap.left ?? 0)) / zoom - 20, right: 'auto', width: 260 },
+        ]}
+      >
+        <Text style={styles.itemTitle} numberOfLines={1}>
+          {taskMap.get(drag.taskId)?.title ?? ''}
+        </Text>
+      </View>
+      <View pointerEvents="none" style={[styles.removeZone, hover === 'remove' && styles.removeZoneHover]}>
+        <Text style={styles.removeText}>🗑  Remove from this week</Text>
+      </View>
+    </>
+  );
+
+  if (isDesktop) {
+    return (
+      <View ref={wrapRef} style={styles.container}>
+        <ScrollView
+          ref={scrollRef}
+          style={styles.container}
+          contentContainerStyle={styles.contentDesktop}
+          scrollEnabled={!drag}
+          scrollEventThrottle={16}
+          onScroll={(e) => (scrollY.current = e.nativeEvent.contentOffset.y)}
+        >
+          <View style={styles.toolbar}>
+            {weekNav}
+            {shown.kind !== 'none' && !loading ? summary : <View style={{ flex: 1 }} />}
+            {actions}
+          </View>
+          <View style={styles.toolbar}>
+            {rulesHeader}
+            <View style={{ flex: 1 }} />
+            {status}
+          </View>
+          {rulesBox}
+          {loading ? (
+            <ActivityIndicator style={{ marginTop: 24 }} />
+          ) : shown.kind === 'none' ? (
+            <Text style={styles.empty}>No plan for this week yet. Press Generate plan.</Text>
+          ) : (
+            <View style={styles.board}>
+              <View style={styles.columns}>{visibleDays.map(dayBox)}</View>
+              <View style={styles.sideCol}>{extras}</View>
+            </View>
+          )}
+        </ScrollView>
+        {overlays}
+      </View>
+    );
+  }
+
   return (
     <View ref={wrapRef} style={styles.container}>
     <ScrollView
@@ -357,62 +664,11 @@ export default function PlanWeekScreen() {
       scrollEventThrottle={16}
       onScroll={(e) => (scrollY.current = e.nativeEvent.contentOffset.y)}
     >
-      <View style={styles.weekNav}>
-        <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, -7))}>
-          <Text style={styles.navArrow}>‹</Text>
-        </Pressable>
-        <Text style={styles.weekLabel}>{weekLabel(monday)}</Text>
-        <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, 7))}>
-          <Text style={styles.navArrow}>›</Text>
-        </Pressable>
-      </View>
-
-      <Pressable style={styles.rulesHeader} onPress={() => setShowRules(!showRules)}>
-        <Text style={styles.rulesHeaderText}>
-          Priority: {rules.slice(0, 2).map((r) => PLAN_RULE_LABELS[r].split(' (')[0]).join(' → ')}…
-        </Text>
-        <Text style={styles.link}>{showRules ? 'Hide' : 'Change'}</Text>
-      </Pressable>
-      {showRules && (
-        <View style={styles.rulesBox}>
-          <Text style={styles.helper}>📌 Pinned tasks always go first. Then, top rule wins:</Text>
-          {rules.map((r, i) => (
-            <View key={r} style={styles.ruleRow}>
-              <Text style={styles.ruleText}>
-                {i + 1}. {PLAN_RULE_LABELS[r]}
-              </Text>
-              <Pressable hitSlop={8} onPress={() => moveRule(i, -1)} disabled={i === 0}>
-                <Text style={[styles.arrow, i === 0 && styles.arrowOff]}>▲</Text>
-              </Pressable>
-              <Pressable hitSlop={8} onPress={() => moveRule(i, 1)} disabled={i === rules.length - 1}>
-                <Text style={[styles.arrow, i === rules.length - 1 && styles.arrowOff]}>▼</Text>
-              </Pressable>
-            </View>
-          ))}
-          {!rulesAreDefault && (
-            <Pressable onPress={makeDefault}>
-              <Text style={styles.link}>Make this my default order</Text>
-            </Pressable>
-          )}
-        </View>
-      )}
-
-      <View style={styles.actions}>
-        <Pressable style={[styles.button, styles.buttonPrimary]} onPress={() => generate()}>
-          <Text style={styles.buttonPrimaryText}>{shown.kind === 'none' ? 'Generate plan' : 'Regenerate'}</Text>
-        </Pressable>
-        {shown.kind === 'draft' && (
-          <Pressable style={styles.button} onPress={save} disabled={saving}>
-            <Text style={styles.buttonText}>{saving ? 'Saving…' : 'Save plan'}</Text>
-          </Pressable>
-        )}
-      </View>
-      {shown.kind === 'saved' && (
-        <Text style={styles.helper}>
-          ✓ Saved plan · {new Date(shown.plan.updated_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}
-        </Text>
-      )}
-      {shown.kind === 'draft' && <Text style={styles.helper}>Not saved yet.</Text>}
+      {weekNav}
+      {rulesHeader}
+      {rulesBox}
+      {actions}
+      {status}
 
       {loading ? (
         <ActivityIndicator style={{ marginTop: 24 }} />
@@ -420,153 +676,13 @@ export default function PlanWeekScreen() {
         <Text style={styles.empty}>No plan for this week yet. Press Generate.</Text>
       ) : (
         <>
-          <View style={styles.summary}>
-            <Text style={styles.summaryText}>
-              Planned <Text style={styles.bold}>{formatHours(Math.round(planned * 100) / 100)}</Text> of{' '}
-              {formatHours(capacity)} available
-            </Text>
-            <View style={styles.bar}>
-              <View style={[styles.barFill, { width: `${capacity ? Math.min(100, (planned / capacity) * 100) : 0}%` }]} />
-            </View>
-            <Pressable onPress={() => setShowMeetings((v) => !v)} hitSlop={8} style={{ marginTop: 10 }}>
-              <Text style={styles.link}>{showMeetings ? '🗓 Hide meetings' : '🗓 Show meetings'}</Text>
-            </Pressable>
-          </View>
-
-          {days
-            .filter((d) => d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day'))
-            .map((d) => {
-              const date = fromDateKey(d.date);
-              const used = usedHours(d);
-              const over = d.reason !== 'Past' && used > d.capacity + 0.001;
-              const canDrop = d.reason !== 'Past';
-              return (
-                <View
-                  key={d.date}
-                  ref={(r) => {
-                    if (canDrop) dayRefs.current.set(d.date, r);
-                    else dayRefs.current.delete(d.date);
-                  }}
-                  style={[styles.day, styles.dropTarget, hover === d.date && styles.dropHover]}
-                >
-                  <Text style={styles.dayHeader}>
-                    {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
-                    <Text style={styles.dayMeta}>
-                      {d.capacity > 0
-                        ? `  ·  ${formatHours(Math.round(used * 100) / 100)} / ${formatHours(d.capacity)}`
-                        : `  ·  ${d.reason}`}
-                    </Text>
-                    {over ? <Text style={styles.warn}>  ⚠ overbooked</Text> : null}
-                  </Text>
-                  {!showMeetings && meetingHoursOf(d) > 0 && (
-                    <Text style={styles.free}>🗓 {formatHours(meetingHoursOf(d))} in meetings</Text>
-                  )}
-                  {d.items.map((it, idx) =>
-                    !showMeetings && it.meeting ? null : renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d)
-                  )}
-                  {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>Free</Text>}
-                </View>
-              );
-            })}
-
-          {overflow.length > 0 && (
-            <View style={styles.day}>
-              <Text style={[styles.dayHeader, styles.warn]}>Doesn't fit this week</Text>
-              {overflow.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
-            </View>
-          )}
-
-          {Object.entries(moves).some(([, v]) => v === 'removed') && (
-            <View style={styles.day}>
-              <Text style={styles.dayHeader}>Removed from this week</Text>
-              {Object.entries(moves)
-                .filter(([, v]) => v === 'removed')
-                .map(([id]) => {
-                  const t = taskMap.get(id);
-                  if (!t) return null;
-                  return (
-                    <View key={id} style={styles.item}>
-                      <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                      <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
-                      <Pressable hitSlop={8} onPress={() => applyMove(id, null)}>
-                        <Text style={styles.link}>Restore</Text>
-                      </Pressable>
-                    </View>
-                  );
-                })}
-            </View>
-          )}
-
-          {draft && draft.plannedElsewhere.length > 0 && (
-            <View style={styles.day}>
-              <Text style={styles.dayHeader}>Already planned in another week</Text>
-              {draft.plannedElsewhere.map((it) => {
-                const t = taskMap.get(it.task_id);
-                if (!t) return null;
-                return (
-                  <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-                    <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                    <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
-                    <Text style={styles.free}>{formatHours(it.hours)}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          )}
-          {draft && draft.missingEstimate.length > 0 && (
-            <View style={styles.day}>
-              <Text style={[styles.dayHeader, styles.warn]}>⚠ No estimate (left out) · tap to add one</Text>
-              {taskTitles(draft.missingEstimate).map((t) => (
-                <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-                  <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                  <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-          {draft && draft.overEstimate.length > 0 && (
-            <View style={styles.day}>
-              <Text style={[styles.dayHeader, styles.warn]}>⚠ Estimate used up (left out)</Text>
-              {taskTitles(draft.overEstimate).map((t) => (
-                <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-                  <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                  <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
-                </Pressable>
-              ))}
-            </View>
-          )}
-          <Text style={styles.helper}>
-            Only Work projects are planned. Drag ≡ to move a task to another day or out of the week (saved
-            straight away). 🗓 Meetings are fixed to their day; tap On/Off to leave one out.
-          </Text>
-          {Object.values(moves).some((v) => v !== 'removed') && (
-            <Pressable onPress={() => {
-              const kept = Object.fromEntries(Object.entries(moves).filter(([, v]) => v === 'removed'));
-              setMoves(kept);
-              generate(excluded, kept, true);
-            }}>
-              <Text style={[styles.link, { marginTop: 8 }]}>Undo manual moves</Text>
-            </Pressable>
-          )}
+          {summary}
+          {visibleDays.map(dayBox)}
+          {extras}
         </>
       )}
     </ScrollView>
-
-    {drag && (
-      <>
-        <View
-          pointerEvents="none"
-          style={[styles.ghost, { top: drag.y - (dragInfo.current?.wrap.top ?? 0) - 22 }]}
-        >
-          <Text style={styles.itemTitle} numberOfLines={1}>
-            {taskMap.get(drag.taskId)?.title ?? ''}
-          </Text>
-        </View>
-        <View pointerEvents="none" style={[styles.removeZone, hover === 'remove' && styles.removeZoneHover]}>
-          <Text style={styles.removeText}>🗑  Remove from this week</Text>
-        </View>
-      </>
-    )}
+    {overlays}
     </View>
   );
 }
@@ -575,6 +691,32 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 48 },
+    // Desktop board
+    contentDesktop: { padding: 20, paddingBottom: 110, gap: 10 },
+    toolbar: { flexDirection: 'row', alignItems: 'center', gap: 16, flexWrap: 'wrap' },
+    weekNavDesktop: { marginBottom: 0, gap: 4, minWidth: 260 },
+    rulesHeaderDesktop: { paddingVertical: 8, maxWidth: 560 },
+    actionsDesktop: { marginTop: 0 },
+    buttonDesktop: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', paddingHorizontal: 18, paddingVertical: 9 },
+    summaryDesktop: { flex: 1, minWidth: 260, marginTop: 0, gap: 4 },
+    board: { flexDirection: 'row', alignItems: 'flex-start', gap: 16, marginTop: 8 },
+    columns: { flex: 1, flexDirection: 'row', alignItems: 'stretch', gap: 10, minWidth: 0 },
+    dayColumn: {
+      flex: 1,
+      minWidth: 0,
+      marginTop: 0,
+      marginHorizontal: 0,
+      padding: 8,
+      minHeight: 420,
+      backgroundColor: c.surface,
+      borderColor: c.border,
+    },
+    dayToday: { borderColor: c.link },
+    dayPast: { opacity: 0.6 },
+    colHeader: { paddingHorizontal: 4, paddingBottom: 8, marginBottom: 6, borderBottomWidth: 1, borderBottomColor: c.border },
+    sideCol: { width: 320, flexShrink: 0 },
+    sideBox: { marginTop: 0, marginBottom: 14 },
+    itemDesktop: { backgroundColor: c.background, padding: 8, gap: 8 },
     weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
     navArrow: { fontSize: 28, color: c.text, paddingHorizontal: 12 },
     weekLabel: { fontSize: 17, fontWeight: '700', color: c.text },

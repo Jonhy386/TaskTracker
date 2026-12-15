@@ -18,6 +18,7 @@ import { useSession } from '../lib/useSession';
 import { loadDefaultRules, loadPlannedElsewhere, loadWeekPlan } from '../lib/weekPlans';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
+import { useIsDesktop } from '../lib/useDesktop';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const DAY_PX = 72; // px per hour, day view
@@ -34,8 +35,12 @@ export default function CalendarScreen() {
   const { session } = useSession();
   const userId = session?.user.id;
 
+  // Desktop: full width, opens on the week, taller hours and readable blocks.
+  const isDesktop = useIsDesktop();
+  const weekPx = isDesktop ? 64 : WEEK_PX;
+  const dayPx = isDesktop ? 84 : DAY_PX;
   const todayKey = toDateKey(new Date());
-  const [mode, setMode] = useState<Mode>('day');
+  const [mode, setMode] = useState<Mode>(() => (isDesktop ? 'week' : 'day'));
   const [monday, setMonday] = useState(() => startOfWeek(new Date()));
   const [selected, setSelected] = useState(todayKey);
   const [days, setDays] = useState<PlanDay[] | null>(null);
@@ -171,14 +176,14 @@ export default function CalendarScreen() {
       return <Text style={styles.empty}>{d.reason && d.reason !== 'Past' ? d.reason : 'Nothing planned.'}</Text>;
     }
     const { from, to } = hourRange(blocks, d.capacity, times);
-    const height = ((to - from) / 60) * DAY_PX;
+    const height = ((to - from) / 60) * dayPx;
     return (
       <View style={{ height: height + 12, marginTop: 8 }}>
-        {renderGrid(from, to, DAY_PX)}
+        {renderGrid(from, to, dayPx)}
         <View style={[styles.lane, { left: AXIS }]}>
-          {blocks.map((b, i) => renderBlock(b, from, DAY_PX, false, `${b.task_id}-${i}`))}
+          {blocks.map((b, i) => renderBlock(b, from, dayPx, false, `${b.task_id}-${i}`))}
         </View>
-        {nowLine(d.date, from, to, DAY_PX)}
+        {nowLine(d.date, from, to, dayPx)}
       </View>
     );
   }
@@ -187,7 +192,7 @@ export default function CalendarScreen() {
     const all = shownDays.flatMap((d) => layouts.get(d.date) ?? []);
     const maxCap = Math.max(...shownDays.map((d) => d.capacity), 0);
     const { from, to } = hourRange(all, maxCap, times);
-    const height = ((to - from) / 60) * WEEK_PX;
+    const height = ((to - from) / 60) * weekPx;
     return (
       <>
         <View style={[styles.weekHeader, { marginLeft: AXIS }]}>
@@ -211,15 +216,15 @@ export default function CalendarScreen() {
           })}
         </View>
         <View style={{ height: height + 12, marginTop: 4 }}>
-          {renderGrid(from, to, WEEK_PX)}
+          {renderGrid(from, to, weekPx)}
           <View style={[styles.weekLanes, { left: AXIS }]}>
             {shownDays.map((d) => (
               <View
                 key={d.date}
                 style={[styles.weekLane, d.capacity === 0 && d.reason && d.reason !== 'Past' && styles.offLane]}
               >
-                {(layouts.get(d.date) ?? []).map((b, i) => renderBlock(b, from, WEEK_PX, true, `${d.date}-${i}`))}
-                {nowLine(d.date, from, to, WEEK_PX)}
+                {(layouts.get(d.date) ?? []).map((b, i) => renderBlock(b, from, weekPx, !isDesktop, `${d.date}-${i}`))}
+                {nowLine(d.date, from, to, weekPx)}
               </View>
             ))}
           </View>
@@ -232,8 +237,9 @@ export default function CalendarScreen() {
     Math.round(d.items.filter((i) => !i.excluded).reduce((s, i) => s + i.hours, 0) * 100) / 100;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.weekNav}>
+    <ScrollView style={styles.container} contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}>
+      <View style={isDesktop ? styles.toolbar : undefined}>
+      <View style={[styles.weekNav, isDesktop && styles.weekNavDesktop]}>
         <Pressable onPress={() => shiftWeek(-1)} hitSlop={12}>
           <Text style={styles.navArrow}>‹</Text>
         </Pressable>
@@ -245,7 +251,7 @@ export default function CalendarScreen() {
         </Pressable>
       </View>
 
-      <View style={styles.segment}>
+      <View style={[styles.segment, isDesktop && { width: 200 }]}>
         {(['day', 'week'] as const).map((m) => (
           <Pressable key={m} style={[styles.segItem, mode === m && styles.segItemOn]} onPress={() => setMode(m)}>
             <Text style={[styles.segText, mode === m && styles.segTextOn]}>{m === 'day' ? 'Day' : 'Week'}</Text>
@@ -259,6 +265,7 @@ export default function CalendarScreen() {
           <Text style={styles.link}>Plan my week ›</Text>
         </Text>
       </Pressable>
+      </View>
 
       {!days ? (
         <ActivityIndicator style={{ marginTop: 32 }} />
@@ -302,6 +309,9 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 48 },
+    contentDesktop: { padding: 24 },
+    toolbar: { flexDirection: 'row', alignItems: 'center', gap: 20, flexWrap: 'wrap' },
+    weekNavDesktop: { marginBottom: 0, gap: 8, minWidth: 200 },
     weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
     navArrow: { fontSize: 26, color: c.text, paddingHorizontal: 8 },
     weekTitle: { fontSize: 16, fontWeight: '700', color: c.text },

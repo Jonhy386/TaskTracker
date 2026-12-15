@@ -36,6 +36,7 @@ import { useThemeColors, type ThemeColors } from "../../lib/theme";
 import type { Project, Task, TaskStatus, TimeSession } from "../../lib/types";
 import { useIsDesktop } from "../../lib/useDesktop";
 import { TaskDetail } from "../task/[id]";
+import { TasksDesktop } from "../../components/desktop/TasksDesktop";
 
 const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
   { label: "Active", value: null },
@@ -45,7 +46,14 @@ const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
   { label: "Cancelled", value: "cancelled" },
 ];
 
+// Desktop gets its own layout (filters | grouped list | detail); see
+// components/desktop/TasksDesktop.tsx. The phone layout below is unchanged.
 export default function TasksScreen() {
+  const isDesktop = useIsDesktop();
+  return isDesktop ? <TasksDesktop /> : <TasksMobile />;
+}
+
+function TasksMobile() {
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();

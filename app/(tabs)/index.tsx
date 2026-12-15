@@ -29,6 +29,7 @@ import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { effectiveDue, formatMeetingTime, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
+import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -37,7 +38,14 @@ function toDateString(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+// Desktop gets its own layout (one working list + side panel); see
+// components/desktop/TodayDesktop.tsx. The phone layout below is unchanged.
 export default function TodayScreen() {
+  const isDesktop = useIsDesktop();
+  return isDesktop ? <TodayDesktop /> : <TodayMobile />;
+}
+
+function TodayMobile() {
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
