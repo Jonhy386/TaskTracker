@@ -395,7 +395,7 @@ function createStyles(c: ThemeColors) {
     flex: { flex: 1, backgroundColor: c.background },
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 120, gap: 20 },
-    contentDesktop: { flexDirection: 'row', alignItems: 'flex-start', padding: 28, paddingBottom: 48, gap: 28, width: '100%', maxWidth: 1240 },
+    contentDesktop: { flexDirection: 'row', alignItems: 'flex-start', padding: 28, paddingBottom: 48, gap: 28, width: '100%', maxWidth: 1600, alignSelf: 'center' },
     col: { gap: 20 },
     colMain: { flex: 3, minWidth: 0, gap: 20 },
     colSide: { flex: 2, minWidth: 0, gap: 12 },

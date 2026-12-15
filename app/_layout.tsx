@@ -5,7 +5,7 @@ import { Suspense, useEffect } from 'react';
 import { type ReactNode } from 'react';
 import { ActivityIndicator, Platform, View, useWindowDimensions } from 'react-native';
 import { DesktopSidebar } from '../components/DesktopSidebar';
-import { useIsDesktop } from '../lib/useDesktop';
+import { useAutoZoom, useIsDesktop } from '../lib/useDesktop';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import SignInScreen from '../components/SignInScreen';
 import SyncManager from '../components/SyncManager';
@@ -21,6 +21,7 @@ export default function RootLayout() {
   const router = useRouter();
   const userId = session?.user.id;
   const isDesktop = useIsDesktop();
+  useAutoZoom();
 
   // See lib/captureIntent.ts - an iOS Shortcut bound to the Action Button
   // can signal "open Quick Add and start recording" through the database

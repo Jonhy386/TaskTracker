@@ -385,7 +385,7 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 48, gap: 12 },
-    contentDesktop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', padding: 28, gap: 16, width: '100%', maxWidth: 1240 },
+    contentDesktop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', padding: 28, gap: 16, width: '100%', maxWidth: 1600, alignSelf: 'center' },
     next: {
       flexDirection: 'row',
       alignItems: 'center',

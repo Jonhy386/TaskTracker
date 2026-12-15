@@ -151,7 +151,7 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16 },
-    contentDesktop: { padding: 22, width: '100%', maxWidth: 1240 },
+    contentDesktop: { padding: 22, width: '100%', maxWidth: 1600, alignSelf: 'center' },
     gridCell: { width: '33.333%', padding: 6 },
     rowDesktop: { marginBottom: 0, minHeight: 150, justifyContent: 'space-between' },
     searchInput: {
