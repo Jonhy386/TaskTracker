@@ -6,7 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ElapsedTime } from '../../components/ElapsedTime';
 import { SwipeableRow } from '../../components/SwipeableRow';
 import { showAlert } from '../../lib/alert';
-import { formatDuration, formatDueDate } from '../../lib/format';
+import { formatDuration, formatDueDate, formatHours } from '../../lib/format';
 import { hapticImpact, hapticSuccess, hapticWarning } from '../../lib/haptics';
 import {
   deleteTask,
@@ -174,9 +174,11 @@ export default function TasksScreen() {
                   <Text style={styles.taskMeta}>
                     {project?.name ?? 'Unknown project'}
                     {item.due_date ? ` · ${formatDueDate(item.due_date)}` : ''}
-                    {item.total_time_seconds > 0
-                      ? ` · ${formatDuration(item.total_time_seconds)}`
-                      : ''}
+                    {item.estimate_hours != null
+                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : 'est. '}${formatHours(item.estimate_hours)}`
+                      : item.total_time_seconds > 0
+                        ? ` · ${formatDuration(item.total_time_seconds)}`
+                        : ''}
                     {item.created_by === 'claude' ? ' · 🤖 Claude' : ''}
                   </Text>
                 </View>

@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 7;
+  const DATABASE_VERSION = 8;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -153,6 +153,12 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
       ALTER TABLE ideas ADD COLUMN created_by TEXT;
     `);
     currentVersion = 7;
+  }
+
+  if (currentVersion === 7) {
+    // Optional estimate in hours (used by weekly planning).
+    await db.execAsync(`ALTER TABLE tasks ADD COLUMN estimate_hours REAL;`);
+    currentVersion = 8;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

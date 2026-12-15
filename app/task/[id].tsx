@@ -20,7 +20,9 @@ import {
   formatDateTimeDMY,
   formatDuration,
   formatDueDate,
+  formatHours,
   formatTimeOnly,
+  parseHours,
 } from '../../lib/format';
 import {
   deleteTask,
@@ -54,6 +56,7 @@ export default function TaskDetailScreen() {
   // Draft fields, only used while editing
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [estimate, setEstimate] = useState('');
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
 
@@ -73,6 +76,7 @@ export default function TaskDetailScreen() {
       setDescription(taskRow.description ?? '');
       setProjectId(taskRow.project_id);
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
+      setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
     }
   }, [db, id]);
 
@@ -129,7 +133,13 @@ export default function TaskDetailScreen() {
       showAlert('Missing fields', 'Title and project are required.');
       return;
     }
+    const estimateHours = parseHours(estimate);
+    if (estimateHours === undefined) {
+      showAlert('Invalid estimate', 'Enter hours as a number, e.g. 1.5');
+      return;
+    }
     await updateTask(db, task!.id, {
+      estimate_hours: estimateHours,
       title: title.trim(),
       description: description.trim() || null,
       project_id: projectId,
@@ -187,6 +197,16 @@ export default function TaskDetailScreen() {
             </Picker>
           </View>
 
+          <Text style={styles.label}>Estimate (hours)</Text>
+          <TextInput
+            style={styles.input}
+            value={estimate}
+            onChangeText={setEstimate}
+            placeholder="e.g. 1.5"
+            placeholderTextColor={c.textMuted}
+            keyboardType="decimal-pad"
+          />
+
           <Text style={styles.label}>Due date</Text>
           <View style={styles.dueDateRow}>
             <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
@@ -227,6 +247,11 @@ export default function TaskDetailScreen() {
           </View>
           {task.due_date && (
             <Text style={styles.metaText}>Due {formatDueDate(task.due_date)}</Text>
+          )}
+          {task.estimate_hours != null && (
+            <Text style={styles.metaText}>
+              Estimate {formatHours(task.estimate_hours)} · logged {formatDuration(task.total_time_seconds)}
+            </Text>
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
 

@@ -196,10 +196,11 @@ server.registerTool(
       project: z.string().describe('Project id, name or workspace folder'),
       description: z.string().optional().describe('Details, ideally with a "Done when…" acceptance criterion'),
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'),
+      estimate_hours: z.number().positive().max(1000).optional().describe('Estimated hours, e.g. 1.5'),
     },
     annotations: write,
   },
-  safe(async ({ title, project, description, due_date }) => {
+  safe(async ({ title, project, description, due_date, estimate_hours }) => {
     const p = await resolveProject(project);
     const now = nowIso();
     const [row] = await rest('POST', 'tasks', {
@@ -213,6 +214,7 @@ server.registerTool(
       created_at: now,
       updated_at: now,
       total_time_seconds: 0,
+      estimate_hours: estimate_hours ?? null,
       created_by: 'claude',
     });
     return row;
@@ -222,7 +224,7 @@ server.registerTool(
 server.registerTool(
   'update_task',
   {
-    description: 'Update a task: title, description, status, due date or project. Tasks cannot be deleted; use status "cancelled" instead.',
+    description: 'Update a task: title, description, status, due date, estimate or project. Tasks cannot be deleted; use status "cancelled" instead.',
     inputSchema: {
       task_id: z.string(),
       title: z.string().optional(),
@@ -230,6 +232,7 @@ server.registerTool(
       status: z.enum(STATUSES).optional(),
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
       project: z.string().optional().describe('Move to this project (id, name or workspace folder)'),
+      estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
     },
     annotations: write,
   },

@@ -1,3 +1,15 @@
+// "1.5", "1,5" or "2h" -> 1.5 / 2. Empty -> null. Invalid -> undefined.
+export function parseHours(text: string): number | null | undefined {
+  const t = text.trim().toLowerCase().replace(',', '.').replace(/h$/, '').trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 && n <= 1000 ? Math.round(n * 100) / 100 : undefined;
+}
+
+export function formatHours(hours: number): string {
+  return `${Number.isInteger(hours) ? hours : hours.toFixed(hours * 10 % 1 === 0 ? 1 : 2)}h`;
+}
+
 export function formatDuration(totalSeconds: number): string {
   const h = Math.floor(totalSeconds / 3600);
   const m = Math.floor((totalSeconds % 3600) / 60);

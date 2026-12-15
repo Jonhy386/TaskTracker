@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 import { showAlert } from '../lib/alert';
-import { formatDateDMY } from '../lib/format';
+import { formatDateDMY, parseHours } from '../lib/format';
 import { createTask, deleteIdea, listProjects } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
@@ -37,6 +37,7 @@ export default function NewTaskScreen() {
   );
   const [projectId, setProjectId] = useState<string | null>(prefillProjectId || null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
+  const [estimate, setEstimate] = useState('');
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -57,9 +58,15 @@ export default function NewTaskScreen() {
       showAlert('Project required', 'Please select a project.');
       return;
     }
+    const estimateHours = parseHours(estimate);
+    if (estimateHours === undefined) {
+      showAlert('Invalid estimate', 'Enter hours as a number, e.g. 1.5');
+      return;
+    }
     setSaving(true);
     try {
       await createTask(db, {
+        estimate_hours: estimateHours,
         title: title.trim(),
         description: description.trim() || null,
         project_id: projectId,
@@ -119,6 +126,16 @@ export default function NewTaskScreen() {
           </Picker>
         </View>
       )}
+
+      <Text style={styles.label}>Estimate (hours)</Text>
+      <TextInput
+        style={styles.input}
+        value={estimate}
+        onChangeText={setEstimate}
+        placeholder="e.g. 1.5"
+        placeholderTextColor={c.textMuted}
+        keyboardType="decimal-pad"
+      />
 
       <Text style={styles.label}>Due date</Text>
       <View style={styles.dueDateRow}>

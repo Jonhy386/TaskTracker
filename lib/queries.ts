@@ -109,20 +109,27 @@ export async function getTask(db: SQLiteDatabase, id: string): Promise<Task | nu
 
 export async function createTask(
   db: SQLiteDatabase,
-  fields: { title: string; description?: string | null; project_id: string; due_date?: string | null }
+  fields: {
+    title: string;
+    description?: string | null;
+    project_id: string;
+    due_date?: string | null;
+    estimate_hours?: number | null;
+  }
 ): Promise<Task> {
   const id = generateId();
   const now = new Date().toISOString();
   await db.runAsync(
-    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds)
-     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0)`,
+    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours)
+     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?)`,
     id,
     fields.title,
     fields.description ?? null,
     fields.project_id,
     fields.due_date ?? null,
     now,
-    now
+    now,
+    fields.estimate_hours ?? null
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
   return {
@@ -135,6 +142,7 @@ export async function createTask(
     created_at: now,
     updated_at: now,
     total_time_seconds: 0,
+    estimate_hours: fields.estimate_hours ?? null,
     created_by: null,
   };
 }
@@ -142,12 +150,12 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
   const setClause = entries.map(([k]) => `${k} = ?`).join(', ');
-  const values = entries.map(([, v]) => v as string | null);
+  const values = entries.map(([, v]) => v as string | number | null);
   await db.runAsync(
     `UPDATE tasks SET ${setClause}, updated_at = ? WHERE id = ?`,
     ...values,

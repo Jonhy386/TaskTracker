@@ -146,6 +146,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         created_at: row.created_at,
         updated_at: row.updated_at,
         total_time_seconds: row.total_time_seconds,
+        estimate_hours: row.estimate_hours ?? null,
       };
     case 'ideas':
       return {
@@ -183,8 +184,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
     case 'tasks':
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
-          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -194,7 +195,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.created_at,
         row.updated_at,
         row.total_time_seconds,
-        row.created_by ?? null
+        row.created_by ?? null,
+        row.estimate_hours ?? null
       );
       return;
     case 'ideas':

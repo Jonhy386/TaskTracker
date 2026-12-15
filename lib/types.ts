@@ -19,6 +19,7 @@ export interface Task {
   created_at: string;
   updated_at: string;
   total_time_seconds: number;
+  estimate_hours: number | null;
   created_by: string | null;
 }
 
