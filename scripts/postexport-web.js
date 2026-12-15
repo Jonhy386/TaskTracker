@@ -38,11 +38,11 @@ if (!html.includes('viewport-fit=cover')) {
 
 const extraHead = [
   '<link rel="manifest" href="/manifest.json">',
-  '<meta name="theme-color" content="#4F46E5">',
+  '<meta name="theme-color" content="#111111">',
   '<meta name="mobile-web-app-capable" content="yes">',
   '<meta name="apple-mobile-web-app-capable" content="yes">',
   '<meta name="apple-mobile-web-app-status-bar-style" content="default">',
-  '<link rel="apple-touch-icon" href="/icon.png">',
+  '<link rel="apple-touch-icon" href="/apple-touch-icon-v2.png">',
 ].join('\n    ');
 
 if (!html.includes('rel="manifest"')) {
