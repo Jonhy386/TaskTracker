@@ -1,7 +1,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ElapsedTime } from '../../components/ElapsedTime';
 import { formatDuration, formatHours } from '../../lib/format';
@@ -13,6 +13,9 @@ import {
   listIdeas,
   listPendingTasksWithDueDate,
   listProjects,
+  listTasks,
+  startProjectTimer,
+  startTimer,
   stopTimer,
 } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
@@ -43,6 +46,9 @@ export default function TodayScreen() {
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [plannedToday, setPlannedToday] = useState<{ item: PlanItem; task: Task | null }[] | null>(null);
   const { session } = useSession();
+  const [picking, setPicking] = useState(false);
+  const [pickSearch, setPickSearch] = useState('');
+  const [openTasks, setOpenTasks] = useState<Task[]>([]);
 
   const reload = useCallback(async () => {
     const now = new Date();
@@ -80,6 +86,39 @@ export default function TodayScreen() {
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const activeProjectCount = projects.filter((p) => !p.is_closed).length;
+
+  async function openPicker() {
+    const all = await listTasks(db);
+    setOpenTasks(all.filter((t) => t.status === 'not_started' || t.status === 'in_progress'));
+    setPickSearch('');
+    setPicking(true);
+  }
+
+  async function handleStartTask(taskId: string) {
+    hapticImpact();
+    await startTimer(db, taskId);
+    setPicking(false);
+    reload();
+  }
+
+  async function handleStartProject(projectId: string) {
+    hapticImpact();
+    await startProjectTimer(db, projectId);
+    setPicking(false);
+    reload();
+  }
+
+  // Planned today first, then in progress, then work before personal, then the rest.
+  const plannedIds = new Set((plannedToday ?? []).map((p) => p.item.task_id));
+  const pickRank = (t: Task) =>
+    (plannedIds.has(t.id) ? 0 : 4) +
+    (t.status === 'in_progress' ? 0 : 2) +
+    (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
+  const q = pickSearch.trim().toLowerCase();
+  const pickList = openTasks
+    .filter((t) => !q || t.title.toLowerCase().includes(q))
+    .sort((a, b) => pickRank(a) - pickRank(b))
+    .slice(0, 8);
 
   async function handleStop() {
     if (running) {
@@ -144,9 +183,64 @@ export default function TodayScreen() {
                 <Text style={styles.runningLabel}>Running Timer</Text>
                 <Text style={styles.emptyText}>Nothing running right now.</Text>
               </View>
+              <Pressable
+                style={[styles.startButton, picking && styles.cancelButton]}
+                onPress={() => (picking ? setPicking(false) : openPicker())}
+              >
+                <Text style={[styles.startButtonText, picking && styles.cancelButtonText]}>
+                  {picking ? 'Cancel' : 'Start'}
+                </Text>
+              </Pressable>
             </>
           )}
         </View>
+
+        {picking && !running && (
+          <View style={styles.picker}>
+            <TextInput
+              style={styles.pickerSearch}
+              placeholder="Search tasks…"
+              placeholderTextColor={c.textMuted}
+              value={pickSearch}
+              onChangeText={setPickSearch}
+              autoFocus
+            />
+            {pickList.length === 0 ? (
+              <Text style={styles.emptyText}>No open tasks match.</Text>
+            ) : (
+              pickList.map((t) => {
+                const project = projectById.get(t.project_id);
+                return (
+                  <Pressable key={t.id} style={styles.pickerRow} onPress={() => handleStartTask(t.id)}>
+                    <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                    <View style={styles.rowInfo}>
+                      <Text style={styles.pickerTitle} numberOfLines={1}>
+                        {t.title}
+                      </Text>
+                      <Text style={styles.rowMeta}>
+                        {project?.name ?? ''}
+                        {plannedIds.has(t.id) ? ' · planned today' : t.status === 'in_progress' ? ' · in progress' : ''}
+                      </Text>
+                    </View>
+                    <Text style={styles.pickerPlay}>▶</Text>
+                  </Pressable>
+                );
+              })
+            )}
+            <Text style={[styles.rowMeta, { marginTop: 8 }]}>Or time a whole project:</Text>
+            <View style={styles.pickerChips}>
+              {projects
+                .filter((p) => !p.is_closed)
+                .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
+                .map((p) => (
+                  <Pressable key={p.id} style={styles.pickerChip} onPress={() => handleStartProject(p.id)}>
+                    <View style={[styles.colorDot, { backgroundColor: p.color }]} />
+                    <Text style={styles.pickerChipText}>{p.name}</Text>
+                  </Pressable>
+                ))}
+            </View>
+          </View>
+        )}
 
         <View style={styles.sectionTitleRow}>
           <Text style={styles.sectionTitle}>Planned Today</Text>
@@ -305,6 +399,34 @@ function createStyles(c: ThemeColors) {
       paddingVertical: 8,
     },
     stopButtonText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+    startButton: { backgroundColor: c.accent, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 8 },
+    startButtonText: { color: c.accentText, fontWeight: '600', fontSize: 13 },
+    cancelButton: { backgroundColor: 'transparent', borderWidth: 1, borderColor: c.border },
+    cancelButtonText: { color: c.text },
+    picker: { backgroundColor: c.surface, borderRadius: 12, padding: 12, gap: 6, borderWidth: 1, borderColor: c.border },
+    pickerSearch: {
+      backgroundColor: c.surfaceAlt,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      color: c.text,
+      fontSize: 16,
+      marginBottom: 4,
+    },
+    pickerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
+    pickerTitle: { fontSize: 14, fontWeight: '600', color: c.text },
+    pickerPlay: { color: c.link, fontSize: 14 },
+    pickerChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    pickerChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+      borderRadius: 14,
+      backgroundColor: c.surfaceAlt,
+    },
+    pickerChipText: { fontSize: 13, lineHeight: 18, color: c.text },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
