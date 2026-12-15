@@ -3,6 +3,7 @@ export type TaskStatus = 'not_started' | 'in_progress' | 'done' | 'cancelled';
 export type PendingCaptureFailureReason = 'no_connection' | 'api_error' | 'malformed_response';
 
 export type ProjectKind = 'work' | 'personal';
+export type TaskType = 'task' | 'meeting';
 export type ProjectPriority = 'high' | 'medium' | 'low';
 
 export interface Project {
@@ -27,6 +28,12 @@ export interface Task {
   estimate_hours: number | null;
   /** Monday ('YYYY-MM-DD') of the week this task must be planned in, or null. */
   pinned_week: string | null;
+  task_type: TaskType;
+  /** Meetings: 'HH:MM' */
+  start_time: string | null;
+  end_time: string | null;
+  /** Meetings: ISO weekdays '1,3' for weekly repeats starting at due_date; null = one-off. */
+  repeat_days: string | null;
   created_by: string | null;
 }
 

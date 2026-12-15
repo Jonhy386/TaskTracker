@@ -7,6 +7,7 @@ import type {
   PendingCaptureFailureReason,
   Project,
   ProjectKind,
+  TaskType,
   Task,
   TaskStatus,
   TimeSession,
@@ -118,13 +119,17 @@ export async function createTask(
     project_id: string;
     due_date?: string | null;
     estimate_hours?: number | null;
+    task_type?: TaskType;
+    start_time?: string | null;
+    end_time?: string | null;
+    repeat_days?: string | null;
   }
 ): Promise<Task> {
   const id = generateId();
   const now = new Date().toISOString();
   await db.runAsync(
-    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours)
-     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?)`,
+    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days)
+     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?)`,
     id,
     fields.title,
     fields.description ?? null,
@@ -132,7 +137,11 @@ export async function createTask(
     fields.due_date ?? null,
     now,
     now,
-    fields.estimate_hours ?? null
+    fields.estimate_hours ?? null,
+    fields.task_type ?? 'task',
+    fields.start_time ?? null,
+    fields.end_time ?? null,
+    fields.repeat_days ?? null
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
   return {
@@ -147,6 +156,10 @@ export async function createTask(
     total_time_seconds: 0,
     estimate_hours: fields.estimate_hours ?? null,
     pinned_week: null,
+    task_type: fields.task_type ?? 'task',
+    start_time: fields.start_time ?? null,
+    end_time: fields.end_time ?? null,
+    repeat_days: fields.repeat_days ?? null,
     created_by: null,
   };
 }
@@ -154,7 +167,7 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
@@ -223,6 +236,49 @@ async function stopSession(db: SQLiteDatabase, session: TimeSession): Promise<vo
   if (session.task_id) {
     await recomputeTotalTime(db, session.task_id);
   }
+}
+
+/**
+ * Logs a meeting occurrence: a finished session from its start to end time on
+ * `date`. One-off meetings are also marked done; repeating ones stay open.
+ */
+export async function logMeeting(db: SQLiteDatabase, task: Task, date: string): Promise<void> {
+  if (!task.start_time || !task.end_time) return;
+  const [y, m, d] = date.split('-').map(Number);
+  const at = (hhmm: string) => {
+    const [h, min] = hhmm.split(':').map(Number);
+    return new Date(y, m - 1, d, h, min);
+  };
+  const start = at(task.start_time);
+  const end = at(task.end_time);
+  const id = generateId();
+  await db.withTransactionAsync(async () => {
+    await db.runAsync(
+      'INSERT INTO time_sessions (id, task_id, project_id, start_time, end_time, duration_seconds) VALUES (?, ?, ?, ?, ?, ?)',
+      id,
+      task.id,
+      task.project_id,
+      start.toISOString(),
+      end.toISOString(),
+      Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000))
+    );
+    await enqueueSync(db, 'time_sessions', id, 'upsert');
+    await recomputeTotalTime(db, task.id);
+    if (!task.repeat_days) {
+      await db.runAsync("UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ?", new Date().toISOString(), task.id);
+      await enqueueSync(db, 'tasks', task.id, 'upsert');
+    }
+  });
+}
+
+/** True if a session for this task already starts on `date` (local). */
+export async function isMeetingLogged(db: SQLiteDatabase, taskId: string, date: string): Promise<boolean> {
+  const row = await db.getFirstAsync<{ n: number }>(
+    "SELECT COUNT(*) as n FROM time_sessions WHERE task_id = ? AND date(start_time, 'localtime') = ?",
+    taskId,
+    date
+  );
+  return (row?.n ?? 0) > 0;
 }
 
 // Starting a timer on any task auto-stops whatever timer is currently running.

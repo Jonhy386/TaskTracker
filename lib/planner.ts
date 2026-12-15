@@ -1,5 +1,6 @@
 // "Plan my week": fits open work tasks into the week's work capacity, day by
 // day. Pure functions only (no DB), so it's easy to test and reuse.
+import { isMeeting, meetingHours, occurrenceKey, occursOn } from './meetings';
 import type { Project, ProjectPriority, Task } from './types';
 import { toDateKey, workWeek, type WorkSettings } from './workCalendar';
 
@@ -18,6 +19,10 @@ export const PLAN_RULE_LABELS: Record<PlanRule, string> = {
 export interface PlanItem {
   task_id: string;
   hours: number;
+  /** A meeting occurrence (fixed to this day). */
+  meeting?: boolean;
+  /** Meeting switched off for this plan: shown, but its hours stay free. */
+  excluded?: boolean;
 }
 
 export interface PlanDay {
@@ -40,6 +45,11 @@ export interface WeekPlan {
   overEstimate: string[];
   /** Tasks planned (at least partly) after their due date. */
   late: string[];
+  /** Days (today or later) whose included meetings exceed the day's hours. */
+  overbooked: string[];
+  /** Meeting occurrences on a holiday, day off or non-work day ('id@date'). */
+  meetingsOnDayOff: string[];
+  excluded: string[];
   capacity: number;
   planned: number;
 }
@@ -82,19 +92,53 @@ export function planWeek(opts: {
   rules: PlanRule[];
   /** Days before this date get no capacity (default: today). */
   today?: Date;
+  /** Meeting occurrences switched off ('taskId@YYYY-MM-DD'). */
+  excluded?: string[];
 }): WeekPlan {
   const { tasks, projects, settings, weekStart, rules } = opts;
+  const excluded = new Set(opts.excluded ?? []);
   const todayKey = toDateKey(opts.today ?? new Date());
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const weekKey = toDateKey(weekStart);
 
-  const days: PlanDay[] = workWeek(settings, weekStart).days.map((d) => {
+  const baseDays = workWeek(settings, weekStart).days;
+  const days: PlanDay[] = baseDays.map((d) => {
     if (d.date < todayKey) return { date: d.date, capacity: 0, reason: d.reason ?? 'Past', items: [] };
     return { date: d.date, capacity: d.hours, reason: d.reason, items: [] };
   });
 
+  const isWorkProject = (t: Task) =>
+    projectMap.get(t.project_id)?.kind === 'work' && !projectMap.get(t.project_id)?.is_closed;
+
+  // 1) Meetings go on their own day first and use up that day's hours.
+  const left = days.map((d) => d.capacity);
+  const overbooked: string[] = [];
+  const meetingsOnDayOff: string[] = [];
+  const meetings = tasks
+    .filter((t) => isMeeting(t) && isWorkProject(t))
+    .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
+  days.forEach((day, i) => {
+    const isPast = day.date < todayKey;
+    for (const m of meetings) {
+      if (!occursOn(m, day.date)) continue;
+      // Repeating meetings don't happen on holidays / days off / weekends.
+      if (m.repeat_days && baseDays[i].reason) continue;
+      const key = occurrenceKey(m.id, day.date);
+      const off = excluded.has(key);
+      const hours = meetingHours(m);
+      day.items.push({ task_id: m.id, hours, meeting: true, ...(off ? { excluded: true } : {}) });
+      if (off) continue;
+      if (!isPast && day.reason && day.reason !== 'Past') meetingsOnDayOff.push(key);
+      left[i] = round(left[i] - hours);
+    }
+    if (!isPast && left[i] < -0.001) overbooked.push(day.date);
+    left[i] = Math.max(0, left[i]);
+  });
+
+  // 2) Then the normal tasks.
   const candidates = tasks.filter(
     (t) =>
+      !isMeeting(t) &&
       (t.status === 'not_started' || t.status === 'in_progress') &&
       projectMap.get(t.project_id)?.kind === 'work' &&
       !projectMap.get(t.project_id)?.is_closed
@@ -120,7 +164,6 @@ export function planWeek(opts: {
   const pinned = plannable.filter((t) => t.pinned_week === weekKey).sort(byRules);
   const rest = plannable.filter((t) => t.pinned_week !== weekKey).sort(byRules);
 
-  const left = days.map((d) => d.capacity);
   const overflow: PlanItem[] = [];
   const late: string[] = [];
 
@@ -140,6 +183,21 @@ export function planWeek(opts: {
   }
 
   const capacity = round(days.reduce((s, d) => s + d.capacity, 0));
-  const planned = round(days.reduce((s, d) => s + d.items.reduce((x, i) => x + i.hours, 0), 0));
-  return { weekStart: weekKey, rules, days, overflow, missingEstimate, overEstimate, late, capacity, planned };
+  const planned = round(
+    days.reduce((s, d) => s + d.items.filter((i) => !i.excluded && d.capacity > 0).reduce((x, i) => x + i.hours, 0), 0)
+  );
+  return {
+    weekStart: weekKey,
+    rules,
+    days,
+    overflow,
+    missingEstimate,
+    overEstimate,
+    late,
+    overbooked,
+    meetingsOnDayOff,
+    excluded: [...excluded],
+    capacity,
+    planned,
+  };
 }

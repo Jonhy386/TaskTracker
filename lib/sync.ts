@@ -150,6 +150,10 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         total_time_seconds: row.total_time_seconds,
         estimate_hours: row.estimate_hours ?? null,
         pinned_week: row.pinned_week ?? null,
+        task_type: row.task_type ?? 'task',
+        start_time: row.start_time ?? null,
+        end_time: row.end_time ?? null,
+        repeat_days: row.repeat_days ?? null,
       };
     case 'ideas':
       return {
@@ -189,8 +193,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
     case 'tasks':
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
-          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week, task_type, start_time, end_time, repeat_days)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -202,7 +206,11 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.total_time_seconds,
         row.created_by ?? null,
         row.estimate_hours ?? null,
-        row.pinned_week ?? null
+        row.pinned_week ?? null,
+        row.task_type ?? 'task',
+        row.start_time ?? null,
+        row.end_time ?? null,
+        row.repeat_days ?? null
       );
       return;
     case 'ideas':

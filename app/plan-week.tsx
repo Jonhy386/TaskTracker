@@ -18,6 +18,7 @@ import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
 import { useSession } from '../lib/useSession';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
+import { formatMeetingTime, occurrenceKey } from '../lib/meetings';
 import { loadWorkSettings } from '../lib/workSettings';
 import {
   loadDefaultRules,
@@ -70,6 +71,7 @@ export default function PlanWeekScreen() {
   const [shown, setShown] = useState<Shown>({ kind: 'none' });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [excluded, setExcluded] = useState<string[]>([]);
 
   const load = useCallback(
     async (week: Date) => {
@@ -86,6 +88,7 @@ export default function PlanWeekScreen() {
         setProjects(projectRows);
         setDefaultRules(defaults);
         setRules(saved?.rules?.length ? saved.rules : defaults);
+        setExcluded(saved?.excluded ?? []);
         setShown(saved ? { kind: 'saved', plan: saved } : { kind: 'none' });
       } finally {
         setLoading(false);
@@ -100,7 +103,7 @@ export default function PlanWeekScreen() {
     }, [load, monday])
   );
 
-  async function generate() {
+  async function generate(nextExcluded: string[] = excluded) {
     if (!userId) return;
     const settings = await loadWorkSettings(userId);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
@@ -108,7 +111,7 @@ export default function PlanWeekScreen() {
     setProjects(projectRows);
     setShown({
       kind: 'draft',
-      plan: planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules }),
+      plan: planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules, excluded: nextExcluded }),
     });
   }
 
@@ -123,6 +126,13 @@ export default function PlanWeekScreen() {
     } finally {
       setSaving(false);
     }
+  }
+
+  function toggleMeeting(taskId: string, date: string) {
+    const key = occurrenceKey(taskId, date);
+    const next = excluded.includes(key) ? excluded.filter((k) => k !== key) : [...excluded, key];
+    setExcluded(next);
+    generate(next);
   }
 
   function moveRule(i: number, dir: -1 | 1) {
@@ -151,10 +161,11 @@ export default function PlanWeekScreen() {
   const days: PlanDay[] = shown.kind === 'none' ? [] : shown.plan.days;
   const overflow: PlanItem[] = shown.kind === 'none' ? [] : shown.plan.overflow;
   const capacity = days.reduce((s, d) => s + d.capacity, 0);
-  const planned = days.reduce((s, d) => s + d.items.reduce((x, i) => x + i.hours, 0), 0);
+  const usedHours = (d: PlanDay) => d.items.filter((i) => !i.excluded).reduce((x, i) => x + i.hours, 0);
+  const planned = days.filter((d) => d.capacity > 0).reduce((s, d) => s + usedHours(d), 0);
   const draft = shown.kind === 'draft' ? shown.plan : null;
 
-  function renderItem(item: PlanItem, key: string, late = false) {
+  function renderItem(item: PlanItem, key: string, late = false, day?: PlanDay) {
     const task = taskMap.get(item.task_id);
     const project = task ? projectMap.get(task.project_id) : undefined;
     const finished = task?.status === 'done' || task?.status === 'cancelled';
@@ -162,7 +173,8 @@ export default function PlanWeekScreen() {
       <Pressable key={key} style={styles.item} onPress={() => task && router.push(`/task/${task.id}`)}>
         <View style={[styles.dot, { backgroundColor: project?.color ?? '#999' }]} />
         <View style={{ flex: 1 }}>
-          <Text style={[styles.itemTitle, finished && styles.finished]} numberOfLines={2}>
+          <Text style={[styles.itemTitle, (finished || item.excluded) && styles.finished]} numberOfLines={2}>
+            {item.meeting ? `🗓 ${task ? formatMeetingTime(task) : ''}  ` : ''}
             {task?.pinned_week === weekKey ? '📌 ' : ''}
             {task?.title ?? 'Deleted task'}
           </Text>
@@ -170,9 +182,21 @@ export default function PlanWeekScreen() {
             {project?.name ?? ''}
             {task?.due_date ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
             {late ? ' · ⚠ after due date' : ''}
+            {item.meeting && !item.excluded && day && day.capacity === 0 && day.reason !== 'Past'
+              ? ` · ⚠ ${day.reason}`
+              : ''}
           </Text>
         </View>
-        <Text style={styles.itemHours}>{formatHours(item.hours)}</Text>
+        <Text style={[styles.itemHours, item.excluded && styles.finished]}>{formatHours(item.hours)}</Text>
+        {item.meeting && day && day.reason !== 'Past' && (
+          <Pressable
+            hitSlop={8}
+            onPress={() => toggleMeeting(item.task_id, day.date)}
+            style={[styles.toggle, !item.excluded && styles.toggleOn]}
+          >
+            <Text style={[styles.toggleText, !item.excluded && styles.toggleTextOn]}>{item.excluded ? 'Off' : 'On'}</Text>
+          </Pressable>
+        )}
       </Pressable>
     );
   }
@@ -223,7 +247,7 @@ export default function PlanWeekScreen() {
       )}
 
       <View style={styles.actions}>
-        <Pressable style={[styles.button, styles.buttonPrimary]} onPress={generate}>
+        <Pressable style={[styles.button, styles.buttonPrimary]} onPress={() => generate()}>
           <Text style={styles.buttonPrimaryText}>{shown.kind === 'none' ? 'Generate plan' : 'Regenerate'}</Text>
         </Pressable>
         {shown.kind === 'draft' && (
@@ -259,7 +283,8 @@ export default function PlanWeekScreen() {
             .filter((d) => d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day'))
             .map((d) => {
               const date = fromDateKey(d.date);
-              const used = d.items.reduce((s, i) => s + i.hours, 0);
+              const used = usedHours(d);
+              const over = d.reason !== 'Past' && d.items.some((i) => i.meeting && !i.excluded) && used > d.capacity + 0.001;
               return (
                 <View key={d.date} style={styles.day}>
                   <Text style={styles.dayHeader}>
@@ -269,8 +294,9 @@ export default function PlanWeekScreen() {
                         ? `  ·  ${formatHours(Math.round(used * 100) / 100)} / ${formatHours(d.capacity)}`
                         : `  ·  ${d.reason}`}
                     </Text>
+                    {over ? <Text style={styles.warn}>  ⚠ overbooked</Text> : null}
                   </Text>
-                  {d.items.map((it, idx) => renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id)))}
+                  {d.items.map((it, idx) => renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d))}
                   {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>Free</Text>}
                 </View>
               );
@@ -305,7 +331,9 @@ export default function PlanWeekScreen() {
               ))}
             </View>
           )}
-          <Text style={styles.helper}>Only open tasks in Work projects are planned.</Text>
+          <Text style={styles.helper}>
+            Only Work projects are planned. 🗓 Meetings are fixed to their day; tap On/Off to leave one out.
+          </Text>
         </>
       )}
     </ScrollView>
@@ -372,5 +400,9 @@ function createStyles(c: ThemeColors) {
     itemHours: { color: c.text, fontSize: 14, fontWeight: '600' },
     finished: { textDecorationLine: 'line-through', color: c.textMuted },
     free: { color: c.textMuted, fontSize: 13, marginLeft: 4 },
+    toggle: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, borderWidth: 1, borderColor: c.border, marginLeft: 4 },
+    toggleOn: { backgroundColor: c.accent, borderColor: c.accent },
+    toggleText: { fontSize: 12, lineHeight: 16, color: c.textSecondary },
+    toggleTextOn: { color: c.accentText, fontWeight: '600' },
   });
 }

@@ -1,4 +1,5 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
+import { EMPTY_MEETING, MeetingFields, meetingFieldsOrError, type MeetingDraft } from '../components/MeetingFields';
 import { Picker } from '@react-native-picker/picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -38,6 +39,7 @@ export default function NewTaskScreen() {
   const [projectId, setProjectId] = useState<string | null>(prefillProjectId || null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [estimate, setEstimate] = useState('');
+  const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -58,7 +60,12 @@ export default function NewTaskScreen() {
       showAlert('Project required', 'Please select a project.');
       return;
     }
-    const estimateHours = parseHours(estimate);
+    const meetingResult = meetingFieldsOrError(meeting, !!dueDate);
+    if ('error' in meetingResult) {
+      showAlert('Meeting', meetingResult.error);
+      return;
+    }
+    const estimateHours = meeting.type === 'meeting' ? null : parseHours(estimate);
     if (estimateHours === undefined) {
       showAlert('Invalid estimate', 'Enter hours as a number, e.g. 1.5');
       return;
@@ -66,6 +73,7 @@ export default function NewTaskScreen() {
     setSaving(true);
     try {
       await createTask(db, {
+        ...meetingResult.fields,
         estimate_hours: estimateHours,
         title: title.trim(),
         description: description.trim() || null,
@@ -127,21 +135,27 @@ export default function NewTaskScreen() {
         </View>
       )}
 
-      <Text style={styles.label}>Estimate (hours)</Text>
-      <TextInput
-        style={styles.input}
-        value={estimate}
-        onChangeText={setEstimate}
-        placeholder="e.g. 1.5"
-        placeholderTextColor={c.textMuted}
-        keyboardType="decimal-pad"
-      />
+      <MeetingFields value={meeting} onChange={setMeeting} />
 
-      <Text style={styles.label}>Due date</Text>
+      {meeting.type === 'task' && (
+        <>
+          <Text style={styles.label}>Estimate (hours)</Text>
+          <TextInput
+            style={styles.input}
+            value={estimate}
+            onChangeText={setEstimate}
+            placeholder="e.g. 1.5"
+            placeholderTextColor={c.textMuted}
+            keyboardType="decimal-pad"
+          />
+        </>
+      )}
+
+      <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : 'Due date'}</Text>
       <View style={styles.dueDateRow}>
         <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
           <Text style={{ color: c.text }}>
-            {dueDate ? formatDateDMY(toDateString(dueDate)) : 'No due date'}
+            {dueDate ? formatDateDMY(toDateString(dueDate)) : meeting.type === 'meeting' ? 'Pick a date' : 'No due date'}
           </Text>
         </Pressable>
         {dueDate && (

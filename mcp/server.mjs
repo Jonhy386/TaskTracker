@@ -194,17 +194,25 @@ server.registerTool(
 server.registerTool(
   'create_task',
   {
-    description: 'Create a task. It is tagged as created by Claude in the app.',
+    description:
+      'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time, and can repeat weekly (repeat_days).',
     inputSchema: {
       title: z.string().min(1),
       project: z.string().describe('Project id, name or workspace folder'),
       description: z.string().optional().describe('Details, ideally with a "Done when…" acceptance criterion'),
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'),
-      estimate_hours: z.number().positive().max(1000).optional().describe('Estimated hours, e.g. 1.5'),
+      estimate_hours: z.number().positive().max(1000).optional().describe('Estimated hours, e.g. 1.5 (not for meetings)'),
+      task_type: z.enum(['task', 'meeting']).optional().describe("'meeting' = fixed time slot on due_date (planned first, on its day)"),
+      start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
+      end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
+      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Meetings: weekly repeat on ISO weekdays, e.g. '1,3' = Mon+Wed, starting at due_date; null = one-off"),
     },
     annotations: write,
   },
-  safe(async ({ title, project, description, due_date, estimate_hours }) => {
+  safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days }) => {
+    if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
+      throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
+    }
     const p = await resolveProject(project);
     const now = nowIso();
     const [row] = await rest('POST', 'tasks', {
@@ -218,7 +226,11 @@ server.registerTool(
       created_at: now,
       updated_at: now,
       total_time_seconds: 0,
-      estimate_hours: estimate_hours ?? null,
+      estimate_hours: task_type === 'meeting' ? null : estimate_hours ?? null,
+      task_type: task_type ?? 'task',
+      start_time: task_type === 'meeting' ? start_time : null,
+      end_time: task_type === 'meeting' ? end_time : null,
+      repeat_days: task_type === 'meeting' ? repeat_days ?? null : null,
       created_by: 'claude',
     });
     return row;
@@ -237,6 +249,10 @@ server.registerTool(
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
       project: z.string().optional().describe('Move to this project (id, name or workspace folder)'),
       estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
+      task_type: z.enum(['task', 'meeting']).optional(),
+      start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
+      end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
+      repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Meetings: ISO weekdays '1,3', or null for one-off"),
       pinned_week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Monday (YYYY-MM-DD) of the week this task must be planned in, or null to unpin'),
     },
     annotations: write,

@@ -24,6 +24,8 @@ import type { PlanItem } from '../../lib/planner';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { MeetingLogButton } from '../../components/MeetingLogButton';
+import { formatMeetingTime, occursOn } from '../../lib/meetings';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -49,6 +51,7 @@ export default function TodayScreen() {
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
+  const [meetingsToday, setMeetingsToday] = useState<Task[]>([]);
 
   const reload = useCallback(async () => {
     const now = new Date();
@@ -61,7 +64,7 @@ export default function TodayScreen() {
       listIdeas(db),
       getTotalsForDateRange(db, weekAgo, today),
     ]);
-    setTasksToday(pendingTasks.filter((t) => t.due_date === today));
+    setTasksToday(pendingTasks.filter((t) => t.due_date === today && t.task_type !== 'meeting'));
     setProjects(projectRows);
     setRunning(runningSession);
     setRecentIdeas(ideas.slice(0, 5));
@@ -73,8 +76,14 @@ export default function TodayScreen() {
     const todayKey = toDateKey(now);
     const plan = session ? await loadWeekPlan(session.user.id, weekKey) : getCachedWeekPlan(weekKey);
     const day = plan?.days.find((d) => d.date === todayKey);
+    const allTasks = await listTasks(db);
+    setMeetingsToday(
+      allTasks
+        .filter((t) => occursOn(t, todayKey))
+        .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''))
+    );
     setPlannedToday(
-      plan ? await Promise.all((day?.items ?? []).map(async (item) => ({ item, task: await getTask(db, item.task_id) }))) : null
+      plan ? await Promise.all((day?.items ?? []).filter((i) => !i.meeting).map(async (item) => ({ item, task: await getTask(db, item.task_id) }))) : null
     );
   }, [db, session]);
 
@@ -240,6 +249,27 @@ export default function TodayScreen() {
                 ))}
             </View>
           </View>
+        )}
+
+        {meetingsToday.length > 0 && (
+          <>
+            <Text style={styles.sectionTitle}>Meetings Today</Text>
+            {meetingsToday.map((m) => {
+              const project = projectById.get(m.project_id);
+              return (
+                <Pressable key={m.id} style={styles.row} onPress={() => router.push(`/task/${m.id}`)}>
+                  <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle}>{m.title}</Text>
+                    <Text style={styles.rowMeta}>
+                      🗓 {formatMeetingTime(m)} · {project?.name ?? ''}
+                    </Text>
+                  </View>
+                  <MeetingLogButton task={m} date={toDateKey(new Date())} onLogged={reload} />
+                </Pressable>
+              );
+            })}
+          </>
         )}
 
         <View style={styles.sectionTitleRow}>

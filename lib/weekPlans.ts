@@ -10,6 +10,8 @@ export interface SavedWeekPlan {
   rules: PlanRule[];
   days: PlanDay[];
   overflow: PlanItem[];
+  /** Meeting occurrences switched off ('taskId@YYYY-MM-DD'). */
+  excluded?: string[];
   updated_at: string;
 }
 
@@ -42,7 +44,7 @@ export function getCachedWeekPlan(weekStart: string): SavedWeekPlan | null {
 export async function loadWeekPlan(userId: string, weekStart: string): Promise<SavedWeekPlan | null> {
   const { data, error } = await supabase
     .from('week_plans')
-    .select('week_start, rules, days, overflow, updated_at')
+    .select('week_start, rules, days, overflow, excluded, updated_at')
     .eq('user_id', userId)
     .eq('week_start', weekStart)
     .maybeSingle();
@@ -53,13 +55,14 @@ export async function loadWeekPlan(userId: string, weekStart: string): Promise<S
 
 export async function saveWeekPlan(
   userId: string,
-  plan: { weekStart: string; rules: PlanRule[]; days: PlanDay[]; overflow: PlanItem[] }
+  plan: { weekStart: string; rules: PlanRule[]; days: PlanDay[]; overflow: PlanItem[]; excluded: string[] }
 ): Promise<SavedWeekPlan> {
   const row: SavedWeekPlan = {
     week_start: plan.weekStart,
     rules: plan.rules,
     days: plan.days,
     overflow: plan.overflow,
+    excluded: plan.excluded,
     updated_at: new Date().toISOString(),
   };
   const { error } = await supabase.from('week_plans').upsert({ user_id: userId, ...row });

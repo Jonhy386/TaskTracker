@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 10;
+  const DATABASE_VERSION = 11;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -174,6 +174,17 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
       ALTER TABLE tasks ADD COLUMN pinned_week TEXT;
     `);
     currentVersion = 10;
+  }
+
+  if (currentVersion === 10) {
+    // Meetings: a task type with a time slot and optional weekly repeat.
+    await db.execAsync(`
+      ALTER TABLE tasks ADD COLUMN task_type TEXT NOT NULL DEFAULT 'task';
+      ALTER TABLE tasks ADD COLUMN start_time TEXT;
+      ALTER TABLE tasks ADD COLUMN end_time TEXT;
+      ALTER TABLE tasks ADD COLUMN repeat_days TEXT;
+    `);
+    currentVersion = 11;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

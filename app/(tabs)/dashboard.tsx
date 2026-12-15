@@ -116,7 +116,8 @@ export default function DashboardScreen() {
     const week = workWeek(settings, now);
     const capacitySoFar = week.days.filter((d) => d.date <= todayKey).reduce((s, d) => s + d.hours, 0);
 
-    const open = tasks.filter((t) => t.status === 'not_started' || t.status === 'in_progress');
+    // Meetings are fixed slots, not deliverables: no overdue / estimate checks.
+    const open = tasks.filter((t) => (t.status === 'not_started' || t.status === 'in_progress') && t.task_type !== 'meeting');
     const openWork = open.filter((t) => isWork(t.project_id) && !projects.get(t.project_id)?.is_closed);
     const byDue = (a: Task, b: Task) => (a.due_date ?? '').localeCompare(b.due_date ?? '');
 

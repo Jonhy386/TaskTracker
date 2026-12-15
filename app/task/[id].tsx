@@ -1,4 +1,5 @@
 import DateTimePicker from '../../components/DateTimePickerCompat';
+import { EMPTY_MEETING, MeetingFields, draftFromTask, meetingFieldsOrError, type MeetingDraft } from '../../components/MeetingFields';
 import { Picker } from '@react-native-picker/picker';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -39,6 +40,8 @@ import { hapticImpact, hapticSuccess, hapticWarning } from '../../lib/haptics';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { MeetingLogButton } from '../../components/MeetingLogButton';
+import { formatMeetingTime, formatRepeat, isMeeting, meetingHours, occursOn } from '../../lib/meetings';
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -58,6 +61,7 @@ export default function TaskDetailScreen() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [estimate, setEstimate] = useState('');
+  const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
 
@@ -78,6 +82,7 @@ export default function TaskDetailScreen() {
       setProjectId(taskRow.project_id);
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
       setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
+      setMeeting(draftFromTask(taskRow));
     }
   }, [db, id]);
 
@@ -134,12 +139,18 @@ export default function TaskDetailScreen() {
       showAlert('Missing fields', 'Title and project are required.');
       return;
     }
-    const estimateHours = parseHours(estimate);
+    const meetingResult = meetingFieldsOrError(meeting, !!dueDate);
+    if ('error' in meetingResult) {
+      showAlert('Meeting', meetingResult.error);
+      return;
+    }
+    const estimateHours = meeting.type === 'meeting' ? null : parseHours(estimate);
     if (estimateHours === undefined) {
       showAlert('Invalid estimate', 'Enter hours as a number, e.g. 1.5');
       return;
     }
     await updateTask(db, task!.id, {
+      ...meetingResult.fields,
       estimate_hours: estimateHours,
       title: title.trim(),
       description: description.trim() || null,
@@ -198,17 +209,23 @@ export default function TaskDetailScreen() {
             </Picker>
           </View>
 
-          <Text style={styles.label}>Estimate (hours)</Text>
-          <TextInput
-            style={styles.input}
-            value={estimate}
-            onChangeText={setEstimate}
-            placeholder="e.g. 1.5"
-            placeholderTextColor={c.textMuted}
-            keyboardType="decimal-pad"
-          />
+          <MeetingFields value={meeting} onChange={setMeeting} />
 
-          <Text style={styles.label}>Due date</Text>
+          {meeting.type === 'task' && (
+            <>
+              <Text style={styles.label}>Estimate (hours)</Text>
+              <TextInput
+                style={styles.input}
+                value={estimate}
+                onChangeText={setEstimate}
+                placeholder="e.g. 1.5"
+                placeholderTextColor={c.textMuted}
+                keyboardType="decimal-pad"
+              />
+            </>
+          )}
+
+          <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : 'Due date'}</Text>
           <View style={styles.dueDateRow}>
             <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
               <Text style={{ color: c.text }}>
@@ -246,8 +263,32 @@ export default function TaskDetailScreen() {
             <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
             <Text style={styles.metaText}>{project?.name ?? 'Unknown project'}</Text>
           </View>
-          {task.due_date && (
-            <Text style={styles.metaText}>Due {formatDueDate(task.due_date)}</Text>
+          {isMeeting(task) ? (
+            <View style={styles.meetingBox}>
+              <Text style={styles.meetingTitle}>
+                🗓 {formatMeetingTime(task)} · {formatHours(meetingHours(task))}
+              </Text>
+              <Text style={styles.metaText}>
+                {task.repeat_days
+                  ? `${formatRepeat(task)} · from ${formatDateDMY(task.due_date ?? '')}`
+                  : task.due_date
+                    ? formatDueDate(task.due_date)
+                    : ''}
+              </Text>
+              {(() => {
+                const today = toDateKey(new Date());
+                const date = task.repeat_days ? today : task.due_date;
+                const canLog =
+                  !!date && date <= today && (task.repeat_days ? occursOn(task, today) : task.status !== 'done' && task.status !== 'cancelled');
+                return canLog ? (
+                  <View style={{ alignSelf: 'flex-start', marginTop: 6 }}>
+                    <MeetingLogButton task={task} date={date!} onLogged={reload} />
+                  </View>
+                ) : null;
+              })()}
+            </View>
+          ) : (
+            task.due_date && <Text style={styles.metaText}>Due {formatDueDate(task.due_date)}</Text>
           )}
           {task.estimate_hours != null && (
             <Text style={styles.metaText}>
@@ -256,7 +297,7 @@ export default function TaskDetailScreen() {
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
 
-          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && (() => {
+          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && (() => {
             const thisWeek = toDateKey(startOfWeek(new Date()));
             const nextWeek = toDateKey(startOfWeek(new Date(Date.now() + 7 * 86400000)));
             const pinTo = async (week: string | null) => {
@@ -342,6 +383,8 @@ function parseDateString(s: string): Date {
 
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
+    meetingBox: { backgroundColor: c.surface, borderRadius: 10, padding: 12, marginTop: 8, gap: 2 },
+    meetingTitle: { fontSize: 15, fontWeight: '700', color: c.text },
     pinRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' },
     pinChip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: c.border },
     pinChipOn: { backgroundColor: c.accent, borderColor: c.accent },

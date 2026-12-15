@@ -1,4 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
+import { formatMeetingTime, formatRepeat } from "../../lib/meetings";
 import { useSQLiteContext } from "expo-sqlite";
 import { useCallback, useMemo, useState } from "react";
 import {
@@ -214,8 +215,14 @@ export default function TasksScreen() {
                   <Text style={styles.taskTitle}>{item.title}</Text>
                   <Text style={styles.taskMeta}>
                     {project?.name ?? "Unknown project"}
-                    {item.due_date ? ` · ${formatDueDate(item.due_date)}` : ""}
-                    {item.estimate_hours != null
+                    {item.task_type === "meeting"
+                      ? ` · 🗓 ${item.repeat_days ? formatRepeat(item) : item.due_date ? formatDueDate(item.due_date) : ""} ${formatMeetingTime(item)}`
+                      : item.due_date
+                        ? ` · ${formatDueDate(item.due_date)}`
+                        : ""}
+                    {item.task_type === "meeting"
+                      ? ""
+                      : item.estimate_hours != null
                       ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(item.estimate_hours)}`
                       : item.total_time_seconds > 0
                         ? ` · ${formatDuration(item.total_time_seconds)}`
