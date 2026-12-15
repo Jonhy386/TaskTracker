@@ -4,6 +4,8 @@ import { StatusBar } from 'expo-status-bar';
 import { Suspense, useEffect } from 'react';
 import { type ReactNode } from 'react';
 import { ActivityIndicator, Platform, View, useWindowDimensions } from 'react-native';
+import { DesktopSidebar } from '../components/DesktopSidebar';
+import { useIsDesktop } from '../lib/useDesktop';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import SignInScreen from '../components/SignInScreen';
 import SyncManager from '../components/SyncManager';
@@ -18,6 +20,7 @@ export default function RootLayout() {
   const { session, loading } = useSession();
   const router = useRouter();
   const userId = session?.user.id;
+  const isDesktop = useIsDesktop();
 
   // See lib/captureIntent.ts - an iOS Shortcut bound to the Action Button
   // can signal "open Quick Add and start recording" through the database
@@ -59,10 +62,26 @@ export default function RootLayout() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
-    <DesktopFrame>
     <Suspense fallback={spinner}>
       <SQLiteProvider databaseName={DATABASE_NAME} onInit={migrateDbIfNeeded} useSuspense>
+        <View style={{ flex: 1, flexDirection: 'row', backgroundColor: c.background }}>
+        {isDesktop && <DesktopSidebar />}
+        <View style={{ flex: 1 }}>
         <Stack
+          // Desktop: screens outside the main tabs (settings, forms, reports)
+          // sit in a readable centered column next to the sidebar.
+          screenLayout={
+            isDesktop
+              ? ({ children, route }) =>
+                  route.name === '(tabs)' ? (
+                    children
+                  ) : (
+                    <View style={{ flex: 1, backgroundColor: c.background, alignItems: 'center' }}>
+                      <View style={{ flex: 1, width: '100%', maxWidth: 820 }}>{children}</View>
+                    </View>
+                  )
+              : undefined
+          }
           screenOptions={{
             headerBackTitle: 'Back',
             headerStyle: { backgroundColor: c.background },
@@ -93,11 +112,12 @@ export default function RootLayout() {
             options={{ title: 'Edit Time', presentation: 'modal' }}
           />
         </Stack>
+        </View>
+        </View>
         <StatusBar style="auto" />
         <SyncManager userId={session.user.id} />
       </SQLiteProvider>
     </Suspense>
-    </DesktopFrame>
     <WebAlertHost />
     </GestureHandlerRootView>
   );

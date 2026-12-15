@@ -2,7 +2,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { formatMeetingTime, formatRepeat } from "../../lib/meetings";
 import { useSQLiteContext } from "expo-sqlite";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   FlatList,
   Pressable,
@@ -28,6 +28,8 @@ import {
 } from "../../lib/queries";
 import { useThemeColors, type ThemeColors } from "../../lib/theme";
 import type { Project, Task, TaskStatus, TimeSession } from "../../lib/types";
+import { useIsDesktop } from "../../lib/useDesktop";
+import { TaskDetail } from "../task/[id]";
 
 const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
   { label: "Active", value: null },
@@ -49,6 +51,9 @@ export default function TasksScreen() {
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | null>(null);
   const [search, setSearch] = useState("");
+  // Desktop: the list and the selected task sit side by side.
+  const isDesktop = useIsDesktop();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     const [taskRows, projectRows, runningSession] = await Promise.all([
@@ -83,6 +88,29 @@ export default function TasksScreen() {
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
 
+  // Desktop: arrow keys move the selection through the list.
+  useEffect(() => {
+    if (!isDesktop) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tasks.length === 0) return;
+      e.preventDefault();
+      const i = tasks.findIndex((t) => t.id === selectedId);
+      const next =
+        i === -1 ? 0 : Math.min(tasks.length - 1, Math.max(0, i + (e.key === "ArrowDown" ? 1 : -1)));
+      setSelectedId(tasks[next].id);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isDesktop, tasks, selectedId]);
+
+  function openTask(id: string) {
+    if (isDesktop) setSelectedId(id);
+    else router.push(`/task/${id}`);
+  }
+
   function handleDelete(task: Task) {
     showAlert(
       "Delete task?",
@@ -108,8 +136,8 @@ export default function TasksScreen() {
     reload();
   }
 
-  return (
-    <View style={styles.container}>
+  const list = (
+    <View style={[styles.container, isDesktop && styles.listPane]}>
       {running && running.task_id === null && (
         <View style={styles.projectTimerBanner}>
           <Pressable
@@ -205,8 +233,8 @@ export default function TasksScreen() {
               onComplete={canComplete ? () => handleComplete(item) : undefined}
             >
               <Pressable
-                style={styles.taskRow}
-                onPress={() => router.push(`/task/${item.id}`)}
+                style={[styles.taskRow, isDesktop && item.id === selectedId && styles.taskRowSelected]}
+                onPress={() => openTask(item.id)}
               >
                 <View
                   style={[
@@ -250,6 +278,7 @@ export default function TasksScreen() {
         }}
       />
 
+      {!isDesktop && (
       <View style={[styles.fabRow, { bottom: 24 + insets.bottom }]}>
         <Pressable style={styles.fab} onPress={() => router.push("/capture")}>
           <Text style={styles.fabText}>🎤</Text>
@@ -260,6 +289,30 @@ export default function TasksScreen() {
         >
           <Text style={styles.fabTextBold}>＋</Text>
         </Pressable>
+      </View>
+      )}
+    </View>
+  );
+
+  if (!isDesktop) return list;
+  return (
+    <View style={styles.split}>
+      {list}
+      <View style={styles.detailPane}>
+        {selectedId ? (
+          <TaskDetail
+            key={selectedId}
+            id={selectedId}
+            embedded
+            onChanged={reload}
+            onDeleted={() => setSelectedId(null)}
+          />
+        ) : (
+          <View style={styles.detailEmpty}>
+            <Text style={styles.emptyText}>Select a task to see its details.</Text>
+            <Text style={styles.detailHint}>↑ ↓ to move through the list · N for a new task</Text>
+          </View>
+        )}
       </View>
     </View>
   );
@@ -313,6 +366,12 @@ function StatusBadge({ status }: { status: TaskStatus }) {
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
+    split: { flex: 1, flexDirection: "row", backgroundColor: c.background },
+    listPane: { flexGrow: 0, flexShrink: 0, flexBasis: 440, width: 440, borderRightWidth: 1, borderRightColor: c.border },
+    detailPane: { flex: 1, backgroundColor: c.background },
+    detailEmpty: { flex: 1, alignItems: "center", justifyContent: "center", gap: 6 },
+    detailHint: { fontSize: 12, color: c.textMuted },
+    taskRowSelected: { backgroundColor: c.surfaceAlt, borderWidth: 1, borderColor: c.text, padding: 11 },
     projectTimerBanner: {
       flexDirection: "row",
       alignItems: "center",

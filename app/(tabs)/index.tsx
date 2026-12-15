@@ -27,6 +27,7 @@ import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { formatMeetingTime, occursOn } from '../../lib/meetings';
+import { useIsDesktop } from '../../lib/useDesktop';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -39,6 +40,8 @@ export default function TodayScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  // Desktop: two columns (day on the left, ideas on the right), no floating buttons.
+  const isDesktop = useIsDesktop();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
   const [tasksToday, setTasksToday] = useState<Task[]>([]);
@@ -154,7 +157,8 @@ export default function TodayScreen() {
 
   return (
     <View style={styles.flex}>
-      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <ScrollView style={styles.container} contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}>
+        <View style={isDesktop ? styles.colMain : styles.col}>
         <View style={styles.statRow}>
           <View style={styles.statTile}>
             <View style={[styles.statAccent, { backgroundColor: c.link }]} />
@@ -333,6 +337,8 @@ export default function TodayScreen() {
           </>
         )}
 
+        </View>
+        <View style={isDesktop ? styles.colSide : styles.col}>
         <View style={styles.sectionTitleRow}>
           <Text style={styles.sectionTitle}>Recent Ideas</Text>
           <Pressable onPress={() => router.push('/ideas')} style={styles.seeAllRow}>
@@ -366,8 +372,10 @@ export default function TodayScreen() {
             );
           })
         )}
+        </View>
       </ScrollView>
 
+      {!isDesktop && (
       <View style={[styles.fabRow, { bottom: 24 + insets.bottom }]}>
         <Pressable style={styles.fab} onPress={() => router.push('/capture')}>
           <Text style={styles.fabText}>🎤</Text>
@@ -376,6 +384,7 @@ export default function TodayScreen() {
           <Text style={styles.fabTextBold}>＋</Text>
         </Pressable>
       </View>
+      )}
     </View>
   );
 }
@@ -385,6 +394,10 @@ function createStyles(c: ThemeColors) {
     flex: { flex: 1, backgroundColor: c.background },
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 120, gap: 20 },
+    contentDesktop: { flexDirection: 'row', alignItems: 'flex-start', padding: 28, paddingBottom: 48, gap: 28, width: '100%', maxWidth: 1240 },
+    col: { gap: 20 },
+    colMain: { flex: 3, minWidth: 0, gap: 20 },
+    colSide: { flex: 2, minWidth: 0, gap: 12 },
     statRow: { flexDirection: 'row', gap: 10 },
     statTile: {
       flex: 1,

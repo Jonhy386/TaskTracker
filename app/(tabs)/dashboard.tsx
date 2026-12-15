@@ -12,6 +12,7 @@ import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan, type SavedWeekPlan } from '../../lib/weekPlans';
 import { isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
+import { useIsDesktop } from '../../lib/useDesktop';
 
 const TREND_WEEKS = 6;
 const TREND_DAYS = 6;
@@ -56,6 +57,9 @@ interface Data {
 export default function DashboardScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
+  // Desktop: cards in a two-column grid instead of one long column.
+  const isDesktop = useIsDesktop();
+  const half = isDesktop ? { flexBasis: '45%', flexGrow: 1, minWidth: 0 } as const : null;
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
   const { session } = useSession();
@@ -202,10 +206,10 @@ export default function DashboardScreen() {
     trendMode === 'weeks' ? i === points.length - 1 : p.key === data.todayKey;
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}>
       {/* Next step */}
       <Pressable
-        style={[styles.next, next.tone === 'warn' && styles.nextWarn, next.tone === 'ok' && styles.nextOk]}
+        style={[styles.next, next.tone === 'warn' && styles.nextWarn, next.tone === 'ok' && styles.nextOk, isDesktop && { width: '100%' }]}
         onPress={() => router.push(next.to)}
       >
         <Text style={styles.nextIcon}>{next.tone === 'warn' ? '⚠️' : next.tone === 'ok' ? '✅' : '👉'}</Text>
@@ -214,7 +218,7 @@ export default function DashboardScreen() {
       </Pressable>
 
       {/* Work this week */}
-      <Pressable style={styles.card} onPress={() => router.push('/reports')}>
+      <Pressable style={[styles.card, half]} onPress={() => router.push('/reports')}>
         <View style={styles.cardHeader}>
           <Text style={styles.cardTitle}>Work this week</Text>
           <Text style={styles.chev}>›</Text>
@@ -235,7 +239,7 @@ export default function DashboardScreen() {
       </Pressable>
 
       {/* Tiles */}
-      <View style={styles.tiles}>
+      <View style={[styles.tiles, half, isDesktop && { alignContent: 'flex-start' }]}>
         <Tile
           styles={styles}
           value={data.plan ? `${Math.round(pct(data.planDone, data.planTotal))}%` : '–'}
@@ -266,7 +270,7 @@ export default function DashboardScreen() {
 
       {/* At risk */}
       {atRisk.length > 0 && (
-        <View style={styles.card}>
+        <View style={[styles.card, half]}>
           <Text style={styles.cardTitle}>Coming up · work</Text>
           {atRisk.map((t) => {
             const late = t.due_date! < data.todayKey;
@@ -287,7 +291,7 @@ export default function DashboardScreen() {
       )}
 
       {/* Time by project */}
-      <Pressable style={styles.card} onPress={() => router.push('/reports')}>
+      <Pressable style={[styles.card, half]} onPress={() => router.push('/reports')}>
         <View style={styles.cardHeader}>
           <Text style={styles.cardTitle}>Work time by project · this week</Text>
           <Text style={styles.chev}>›</Text>
@@ -310,7 +314,7 @@ export default function DashboardScreen() {
       </Pressable>
 
       {/* Trend */}
-      <View style={styles.card}>
+      <View style={[styles.card, isDesktop && { width: '100%' }]}>
         <View style={styles.cardHeader}>
           <Text style={styles.cardTitle}>
             Work hours · last {trendMode === 'weeks' ? `${TREND_WEEKS} weeks` : `${TREND_DAYS} work days`}
@@ -377,6 +381,7 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 48, gap: 12 },
+    contentDesktop: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', padding: 28, gap: 16, width: '100%', maxWidth: 1240 },
     next: {
       flexDirection: 'row',
       alignItems: 'center',

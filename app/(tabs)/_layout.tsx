@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useThemeColors } from '../../lib/theme';
+import { useIsDesktop } from '../../lib/useDesktop';
 
 // 49 (React Navigation's default) clipped the labels on the iOS Home Screen
 // PWA: web renders icon + label slightly taller than native.
@@ -10,6 +11,8 @@ const TAB_BAR_BASE_HEIGHT = 60;
 export default function TabsLayout() {
   const c = useThemeColors();
   const insets = useSafeAreaInsets();
+  // Desktop navigates with the sidebar instead.
+  const isDesktop = useIsDesktop();
   return (
     <Tabs
       screenOptions={{
@@ -18,7 +21,7 @@ export default function TabsLayout() {
         headerShadowVisible: false,
         headerTitleStyle: { fontWeight: '700' },
         sceneStyle: { backgroundColor: c.background },
-        tabBarStyle: {
+        tabBarStyle: isDesktop ? { display: 'none' } : {
           backgroundColor: c.background,
           borderTopColor: c.border,
           height: TAB_BAR_BASE_HEIGHT + insets.bottom,

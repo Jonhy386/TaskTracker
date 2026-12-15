@@ -3,6 +3,7 @@ import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useIsDesktop } from '../../lib/useDesktop';
 import { SwipeableRow } from '../../components/SwipeableRow';
 import { showAlert } from '../../lib/alert';
 import { formatDateTimeDMY } from '../../lib/format';
@@ -14,6 +15,9 @@ import type { Idea, Project } from '../../lib/types';
 export default function IdeasScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
+  // Desktop: ideas as a 3-column card grid.
+  const isDesktop = useIsDesktop();
+  const columns = isDesktop ? 3 : 1;
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
   const [ideas, setIdeas] = useState<Idea[]>([]);
@@ -90,13 +94,15 @@ export default function IdeasScreen() {
 
   return (
     <FlatList
+      key={columns}
+      numColumns={columns}
       style={styles.container}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}
       data={ideas}
       keyExtractor={(i) => i.id}
       ListHeaderComponent={
         <TextInput
-          style={styles.searchInput}
+          style={[styles.searchInput, isDesktop && { marginHorizontal: 6, maxWidth: 420 }]}
           value={search}
           onChangeText={setSearch}
           placeholder="🔍 Search ideas"
@@ -112,8 +118,9 @@ export default function IdeasScreen() {
       renderItem={({ item }) => {
         const project = item.project_id ? projectById.get(item.project_id) : null;
         return (
+          <View style={isDesktop ? styles.gridCell : undefined}>
           <SwipeableRow onDelete={() => handleDelete(item)}>
-            <View style={[styles.row, { borderLeftColor: project?.color ?? c.border }]}>
+            <View style={[styles.row, isDesktop && styles.rowDesktop, { borderLeftColor: project?.color ?? c.border }]}>
               <Text style={styles.title}>{item.title}</Text>
               <Text style={styles.body}>{item.body}</Text>
 
@@ -133,6 +140,7 @@ export default function IdeasScreen() {
               </Text>
             </View>
           </SwipeableRow>
+          </View>
         );
       }}
     />
@@ -143,6 +151,9 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16 },
+    contentDesktop: { padding: 22, width: '100%', maxWidth: 1240 },
+    gridCell: { width: '33.333%', padding: 6 },
+    rowDesktop: { marginBottom: 0, minHeight: 150, justifyContent: 'space-between' },
     searchInput: {
       borderWidth: 1,
       borderColor: c.border,

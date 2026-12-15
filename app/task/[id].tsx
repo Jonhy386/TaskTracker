@@ -46,6 +46,22 @@ import { formatMeetingTime, formatRepeat, isMeeting, meetingHours, occursOn } fr
 
 export default function TaskDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  return <TaskDetail id={id} />;
+}
+
+// Also rendered inside the Tasks screen on desktop (list + detail side by
+// side). embedded: buttons sit in the pane instead of the navigation header.
+export function TaskDetail({
+  id,
+  embedded,
+  onChanged,
+  onDeleted,
+}: {
+  id: string;
+  embedded?: boolean;
+  onChanged?: () => void;
+  onDeleted?: () => void;
+}) {
   const db = useSQLiteContext();
   const router = useRouter();
   const c = useThemeColors();
@@ -87,6 +103,11 @@ export default function TaskDetailScreen() {
     }
   }, [db, id]);
 
+  const refresh = useCallback(async () => {
+    await reload();
+    onChanged?.();
+  }, [reload, onChanged]);
+
   useRemoteRefresh(() => {
     if (!editing) reload();
   });
@@ -115,13 +136,13 @@ export default function TaskDetailScreen() {
     } else {
       await startTimer(db, task!.id);
     }
-    reload();
+    refresh();
   }
 
   async function handleMarkDone() {
     hapticSuccess();
     await markTaskDone(db, task!.id);
-    reload();
+    refresh();
   }
 
   async function handleDelete() {
@@ -133,7 +154,9 @@ export default function TaskDetailScreen() {
         onPress: async () => {
           hapticWarning();
           await deleteTask(db, task!.id);
-          router.back();
+          onChanged?.();
+          if (onDeleted) onDeleted();
+          else router.back();
         },
       },
     ]);
@@ -163,7 +186,7 @@ export default function TaskDetailScreen() {
       due_date: dueDate ? toDateString(dueDate) : null,
     });
     setEditing(false);
-    reload();
+    refresh();
   }
 
   return (
@@ -177,20 +200,31 @@ export default function TaskDetailScreen() {
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
     >
-      <Stack.Screen
-        options={{
-          headerRight: () => (
-            <View style={styles.headerButtons}>
-              <Pressable onPress={() => setEditing((e) => !e)} hitSlop={8}>
-                <Text style={styles.headerButtonText}>{editing ? 'Cancel' : 'Edit'}</Text>
-              </Pressable>
-              <Pressable onPress={handleDelete} hitSlop={8}>
-                <Text style={styles.deleteText}>Delete</Text>
-              </Pressable>
-            </View>
-          ),
-        }}
-      />
+      {embedded ? (
+        <View style={[styles.headerButtons, { justifyContent: 'flex-end', marginBottom: 8 }]}>
+          <Pressable onPress={() => setEditing((e) => !e)} hitSlop={8}>
+            <Text style={styles.headerButtonText}>{editing ? 'Cancel' : 'Edit'}</Text>
+          </Pressable>
+          <Pressable onPress={handleDelete} hitSlop={8}>
+            <Text style={styles.deleteText}>Delete</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Stack.Screen
+          options={{
+            headerRight: () => (
+              <View style={styles.headerButtons}>
+                <Pressable onPress={() => setEditing((e) => !e)} hitSlop={8}>
+                  <Text style={styles.headerButtonText}>{editing ? 'Cancel' : 'Edit'}</Text>
+                </Pressable>
+                <Pressable onPress={handleDelete} hitSlop={8}>
+                  <Text style={styles.deleteText}>Delete</Text>
+                </Pressable>
+              </View>
+            ),
+          }}
+        />
+      )}
 
       {editing ? (
         <>
@@ -287,7 +321,7 @@ export default function TaskDetailScreen() {
                   !!date && date <= today && (task.repeat_days ? occursOn(task, today) : task.status !== 'done' && task.status !== 'cancelled');
                 return canLog ? (
                   <View style={{ alignSelf: 'flex-start', marginTop: 6 }}>
-                    <MeetingLogButton task={task} date={date!} onLogged={reload} />
+                    <MeetingLogButton task={task} date={date!} onLogged={refresh} />
                   </View>
                 ) : null;
               })()}
@@ -307,7 +341,7 @@ export default function TaskDetailScreen() {
             const nextWeek = toDateKey(startOfWeek(new Date(Date.now() + 7 * 86400000)));
             const pinTo = async (week: string | null) => {
               await updateTask(db, task.id, { pinned_week: task.pinned_week === week ? null : week });
-              reload();
+              refresh();
             };
             return (
               <View style={styles.pinRow}>
