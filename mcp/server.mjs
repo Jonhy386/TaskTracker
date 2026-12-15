@@ -70,15 +70,22 @@ async function listProjects() {
   return rest('GET', `projects?user_id=eq.${await userId()}&select=*&order=name`);
 }
 
-// Accepts a project id, its name, or its workspace folder (case-insensitive).
+const aliasList = (p) => String(p.aliases ?? '').split(',').map((a) => a.trim()).filter(Boolean);
+const cleanAliases = (list) => {
+  const out = [...new Map(list.map((a) => a.trim()).filter(Boolean).map((a) => [a.toLowerCase(), a])).values()];
+  return out.length ? out.join(', ') : null;
+};
+
+// Accepts a project id, its name, an alias, or its workspace folder (case-insensitive).
 async function resolveProject(ref) {
   const projects = await listProjects();
   const r = String(ref).trim().toLowerCase();
   const hit =
     projects.find((p) => p.id === ref) ||
     projects.find((p) => p.name.toLowerCase() === r) ||
+    projects.find((p) => aliasList(p).some((a) => a.toLowerCase() === r)) ||
     projects.find((p) => p.workspace_folder && (p.workspace_folder.toLowerCase() === r || p.workspace_folder.toLowerCase().endsWith('/' + r)));
-  if (!hit) throw new Error(`No project matches "${ref}". Known: ${projects.map((p) => p.name).join(', ')}`);
+  if (!hit) throw new Error(`No project matches "${ref}". Known: ${projects.map((p) => (aliasList(p).length ? `${p.name} (${aliasList(p).join(', ')})` : p.name)).join(', ')}`);
   return hit;
 }
 
@@ -106,7 +113,7 @@ server.registerTool(
   'list_projects',
   {
     description:
-      "List João's TaskTracker projects. kind is 'work' (counts toward weekly work capacity) or 'personal'. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog).",
+      "List João's TaskTracker projects. kind is 'work' (counts toward weekly work capacity) or 'personal'. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog). aliases are other names João uses for it (e.g. AQS = Aquinos); any tool's `project` argument accepts them.",
     inputSchema: { include_closed: z.boolean().optional().describe('Include closed projects (default false)') },
     annotations: readOnly,
   },
@@ -114,7 +121,7 @@ server.registerTool(
     const projects = await listProjects();
     return projects
       .filter((p) => include_closed || !p.is_closed)
-      .map(({ id, name, color, is_closed, kind, priority, workspace_folder }) => ({ id, name, color, is_closed, kind, priority, workspace_folder }));
+      .map(({ id, name, color, is_closed, kind, priority, workspace_folder, aliases }) => ({ id, name, aliases: aliasList({ aliases }), color, is_closed, kind, priority, workspace_folder }));
   })
 );
 
@@ -127,10 +134,11 @@ server.registerTool(
       workspace_folder: z.string().optional().describe('Workspace-relative folder, e.g. projects/receitas'),
       color: z.string().optional().describe('Hex color; picked automatically if omitted'),
       kind: z.enum(['work', 'personal']).optional().describe("Default 'work'"),
+      aliases: z.array(z.string()).optional().describe('Other names for the project, e.g. ["Aquinos"]'),
     },
     annotations: write,
   },
-  safe(async ({ name, workspace_folder, color, kind }) => {
+  safe(async ({ name, workspace_folder, color, kind, aliases }) => {
     const existing = await listProjects();
     if (existing.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new Error(`Project "${name}" already exists`);
     const [row] = await rest('POST', 'projects', {
@@ -141,6 +149,7 @@ server.registerTool(
       is_closed: false,
       workspace_folder: workspace_folder ?? null,
       kind: kind ?? 'work',
+      aliases: cleanAliases(aliases ?? []),
       updated_at: nowIso(),
     });
     return row;
@@ -150,20 +159,22 @@ server.registerTool(
 server.registerTool(
   'update_project',
   {
-    description: 'Rename a project, link it to a workspace folder, set it as work/personal, set its planning priority, or close/reopen it.',
+    description: 'Rename a project, set its aliases (other names), link it to a workspace folder, set it as work/personal, set its planning priority, or close/reopen it.',
     inputSchema: {
-      project: z.string().describe('Project id, name or workspace folder'),
+      project: z.string().describe('Project id, name, alias or workspace folder'),
       name: z.string().optional(),
       workspace_folder: z.string().nullable().optional(),
       is_closed: z.boolean().optional(),
       kind: z.enum(['work', 'personal']).optional(),
       priority: z.enum(['high', 'medium', 'low']).optional().describe('Planning priority (work projects)'),
+      aliases: z.array(z.string()).optional().describe('Replaces the full alias list; [] clears it'),
     },
     annotations: write,
   },
-  safe(async ({ project, ...changes }) => {
+  safe(async ({ project, aliases, ...changes }) => {
     const p = await resolveProject(project);
     const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
+    if (aliases !== undefined) patch.aliases = cleanAliases(aliases);
     const [row] = await rest('PATCH', `projects?id=eq.${enc(p.id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
     return row;
   })
@@ -174,7 +185,7 @@ server.registerTool(
   {
     description: 'List tasks, newest first. By default only open tasks (not_started / in_progress).',
     inputSchema: {
-      project: z.string().optional().describe('Project id, name or workspace folder'),
+      project: z.string().optional().describe('Project id, name, alias or workspace folder'),
       status: z.enum(STATUSES).optional(),
       include_finished: z.boolean().optional().describe('Also include done and cancelled (default false)'),
     },
@@ -198,7 +209,7 @@ server.registerTool(
       'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time. Tasks and meetings can repeat weekly (repeat_days, from due_date); a repeating task is ONE task, each week done via done_dates. Tasks may have a start_date (not before).',
     inputSchema: {
       title: z.string().min(1),
-      project: z.string().describe('Project id, name or workspace folder'),
+      project: z.string().describe('Project id, name, alias or workspace folder'),
       description: z.string().optional().describe('Details, ideally with a "Done when…" acceptance criterion'),
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'),
       estimate_hours: z.number().positive().max(1000).optional().describe('Estimated hours, e.g. 1.5 (not for meetings)'),
@@ -252,7 +263,7 @@ server.registerTool(
       description: z.string().nullable().optional(),
       status: z.enum(STATUSES).optional(),
       due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
-      project: z.string().optional().describe('Move to this project (id, name or workspace folder)'),
+      project: z.string().optional().describe('Move to this project (id, name, alias or workspace folder)'),
       estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
       task_type: z.enum(['task', 'meeting']).optional(),
       start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
@@ -278,7 +289,7 @@ server.registerTool(
   'list_ideas',
   {
     description: "List João's ideas (things captured but not yet planned as tasks), newest first.",
-    inputSchema: { project: z.string().optional().describe('Project id, name or workspace folder') },
+    inputSchema: { project: z.string().optional().describe('Project id, name, alias or workspace folder') },
     annotations: readOnly,
   },
   safe(async ({ project }) => {
@@ -297,7 +308,7 @@ server.registerTool(
     inputSchema: {
       title: z.string().min(1),
       body: z.string().default(''),
-      project: z.string().optional().describe('Project id, name or workspace folder'),
+      project: z.string().optional().describe('Project id, name, alias or workspace folder'),
     },
     annotations: write,
   },
@@ -361,7 +372,7 @@ server.registerTool(
     inputSchema: {
       minutes: z.number().positive(),
       task_id: z.string().optional(),
-      project: z.string().optional().describe('Project id, name or workspace folder; used when there is no task'),
+      project: z.string().optional().describe('Project id, name, alias or workspace folder; used when there is no task'),
       ended_at: z.string().optional().describe('ISO time the work ended (default: now)'),
     },
     annotations: write,

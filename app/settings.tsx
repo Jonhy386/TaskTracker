@@ -40,6 +40,7 @@ import {
 } from "../lib/queries";
 import { getApiKey, setApiKey } from "../lib/secure";
 import { useThemeColors, type ThemeColors } from "../lib/theme";
+import { normalizeAliases, parseAliases } from "../lib/projectAliases";
 import type { Project } from "../lib/types";
 import { useSession } from "../lib/useSession";
 import { parseTime } from "../lib/meetings";
@@ -73,6 +74,7 @@ export default function SettingsScreen() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [editingColor, setEditingColor] = useState("");
+  const [editingAliases, setEditingAliases] = useState("");
   const [pushState, setPushState] = useState<PushSupportState>("unsupported");
   const [pushBusy, setPushBusy] = useState(false);
   const [work, setWork] = useState<WorkSettings>(getCachedWorkSettings());
@@ -266,6 +268,7 @@ export default function SettingsScreen() {
     setEditingId(project.id);
     setEditingName(project.name);
     setEditingColor(project.color);
+    setEditingAliases(parseAliases(project.aliases).join(", "));
   }
 
   async function handleSaveEdit() {
@@ -273,6 +276,7 @@ export default function SettingsScreen() {
     await updateProject(db, editingId, {
       name: editingName.trim(),
       color: editingColor,
+      aliases: normalizeAliases(editingAliases),
     });
     setEditingId(null);
     reload();
@@ -551,6 +555,14 @@ export default function SettingsScreen() {
                   placeholder="Project name"
                   placeholderTextColor={theme.textMuted}
                 />
+                <TextInput
+                  style={[styles.input, styles.aliasesInput]}
+                  value={editingAliases}
+                  onChangeText={setEditingAliases}
+                  placeholder="Other names, comma-separated (e.g. Aquinos)"
+                  placeholderTextColor={theme.textMuted}
+                  autoCapitalize="words"
+                />
                 <View style={styles.colorSwatchRow}>
                   {PALETTE.map((c) => (
                     <Pressable
@@ -576,15 +588,22 @@ export default function SettingsScreen() {
             ) : (
               <View key={p.id} style={styles.projectRow}>
                 <View style={[styles.colorDot, { backgroundColor: p.color }]} />
-                <Text
-                  style={[
-                    styles.projectName,
-                    p.is_closed ? styles.projectClosed : null,
-                  ]}
-                >
-                  {p.name}
-                  {p.is_closed ? " (closed)" : ""}
-                </Text>
+                <View style={styles.projectNameBox}>
+                  <Text
+                    style={[
+                      styles.projectNameText,
+                      p.is_closed ? styles.projectClosed : null,
+                    ]}
+                  >
+                    {p.name}
+                    {p.is_closed ? " (closed)" : ""}
+                  </Text>
+                  {!!p.aliases && (
+                    <Text style={styles.aliasesText} numberOfLines={1}>
+                      aka {parseAliases(p.aliases).join(", ")}
+                    </Text>
+                  )}
+                </View>
                 {!p.is_closed && (
                   <>
                     <Pressable
@@ -706,7 +725,10 @@ function createStyles(c: ThemeColors) {
       borderBottomColor: c.border,
     },
     colorDot: { width: 10, height: 10, borderRadius: 5 },
-    projectName: { flex: 1, fontSize: 15, color: c.text },
+    projectNameBox: { flex: 1 },
+    projectNameText: { fontSize: 15, color: c.text },
+    aliasesText: { fontSize: 12, color: c.textMuted, marginTop: 2 },
+    aliasesInput: { marginTop: 8 },
     projectClosed: { color: c.textMuted },
     editText: { color: c.link, fontSize: 13, marginRight: 16 },
     closeText: { color: c.danger, fontSize: 13 },

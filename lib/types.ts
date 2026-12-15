@@ -13,6 +13,8 @@ export interface Project {
   is_closed: number;
   kind: ProjectKind;
   priority: ProjectPriority;
+  /** Other names, comma-separated (e.g. "Aquinos"). */
+  aliases: string | null;
 }
 
 export interface Task {

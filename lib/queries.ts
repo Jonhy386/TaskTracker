@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { generateId } from './id';
 import { enqueueSync } from './syncOutbox';
+import { projectMatchesSearch } from './projectAliases';
 import type {
   Idea,
   PendingCapture,
@@ -38,18 +39,18 @@ export async function createProject(
     kind
   );
   await enqueueSync(db, 'projects', id, 'upsert');
-  return { id, name, color, is_closed: 0, kind, priority: 'medium' };
+  return { id, name, color, is_closed: 0, kind, priority: 'medium', aliases: null };
 }
 
 export async function updateProject(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority'>>
+  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority' | 'aliases'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
   const setClause = entries.map(([k]) => `${k} = ?`).join(', ');
-  const values = entries.map(([, v]) => v as string);
+  const values = entries.map(([, v]) => v as string | null);
   await db.runAsync(`UPDATE projects SET ${setClause} WHERE id = ?`, ...values, id);
   await enqueueSync(db, 'projects', id, 'upsert');
 }
@@ -90,8 +91,11 @@ export async function listTasks(
     params.push(filters.status);
   }
   if (filters.search?.trim()) {
-    clauses.push('LOWER(title) LIKE ?');
-    params.push(`%${filters.search.trim().toLowerCase()}%`);
+    // A search also finds every task of a project whose name or alias matches.
+    const projects = await db.getAllAsync<Project>('SELECT * FROM projects');
+    const ids = projects.filter((p) => projectMatchesSearch(p, filters.search!)).map((p) => p.id);
+    clauses.push(`(LOWER(title) LIKE ?${ids.length ? ` OR project_id IN (${ids.map(() => '?').join(', ')})` : ''})`);
+    params.push(`%${filters.search.trim().toLowerCase()}%`, ...ids);
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db.getAllAsync<Task>(

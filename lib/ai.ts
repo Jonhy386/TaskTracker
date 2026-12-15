@@ -1,4 +1,5 @@
 import { readAudioForUpload } from './audioFile';
+import { findProjectByName, parseAliases } from './projectAliases';
 import type { Project } from './types';
 
 export interface ParsedTask {
@@ -66,13 +67,17 @@ async function callGemini(
   openProjects: Project[]
 ): Promise<ParsedCapture> {
   const today = todayIsoDate();
-  const projectNames = openProjects.map((p) => p.name);
+  // Aliases go in brackets so the model can map "Aquinos" to AQS; it must still answer with the main name.
+  const projectNames = openProjects.map((p) => {
+    const a = parseAliases(p.aliases);
+    return a.length ? `${p.name} (also called: ${a.join(' / ')})` : p.name;
+  });
 
   const system = `You process a short natural-language note (typed or transcribed from speech). First decide capture_type:
 - "task": something actionable to do, often with an implied deadline (e.g. "review the report by Friday", "call the supplier tomorrow").
 - "idea": a thought, reflection, or note to remember that isn't a to-do item (e.g. "maybe we should redesign the onboarding flow", "the client mentioned they prefer weekly check-ins").
 
-If capture_type is "task": fill title, description, due_date, project_name. Today's date is ${today}. Resolve relative dates ("tomorrow", "Friday", "next week") against that date and always output absolute ISO dates. Only set project_name if it exactly matches one of these open projects: ${
+If capture_type is "task": fill title, description, due_date, project_name. Today's date is ${today}. Resolve relative dates ("tomorrow", "Friday", "next week") against that date and always output absolute ISO dates. Only set project_name if the note names one of these open projects, by its name or one of the other names in brackets, and then always output the main name exactly (without the brackets): ${
     projectNames.join(', ') || '(none available)'
   }. Leave description/due_date/project_name as empty strings if not applicable.
 
@@ -106,7 +111,7 @@ If capture_type is "idea": fill idea_title (a short, clear title you generate) a
                 },
                 project_name: {
                   type: 'STRING',
-                  description: `Optional project link for either a task or an idea. Must exactly match one of: ${
+                  description: `Optional project link for either a task or an idea. Must be exactly the main name (without the brackets) of one of: ${
                     projectNames.join(', ') || '(none available)'
                   }. Empty string if unclear or not applicable.`,
                 },
@@ -157,9 +162,7 @@ If capture_type is "idea": fill idea_title (a short, clear title you generate) a
     if (typeof parsed.idea_title !== 'string' || !parsed.idea_title.trim()) {
       throw new ParseError('malformed_response', 'Gemini idea response had no usable title.');
     }
-    const ideaProject = openProjects.find(
-      (p) => p.name.toLowerCase() === String(parsed.project_name ?? '').toLowerCase()
-    );
+    const ideaProject = findProjectByName(openProjects, String(parsed.project_name ?? ""));
     return {
       type: 'idea',
       title: parsed.idea_title.trim(),
@@ -172,9 +175,7 @@ If capture_type is "idea": fill idea_title (a short, clear title you generate) a
     throw new ParseError('malformed_response', 'Gemini task response had no usable title.');
   }
 
-  const project = openProjects.find(
-    (p) => p.name.toLowerCase() === String(parsed.project_name ?? '').toLowerCase()
-  );
+  const project = findProjectByName(openProjects, String(parsed.project_name ?? ""));
 
   return {
     type: 'task',

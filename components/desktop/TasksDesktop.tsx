@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { TaskDetail } from '../../app/task/[id]';
 import { createTask, getRunningSession, listProjects, listTasks, startTimer, stopTimer } from '../../lib/queries';
+import { projectMatchesSearch } from '../../lib/projectAliases';
 import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { DUE_GROUPS, completeTask, dueGroup, dueOf, type DueGroup } from '../../lib/taskActions';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
@@ -78,9 +79,12 @@ export function TasksDesktop() {
       (t) =>
         (view === 'active' ? isOpen(t) : t.status === view) &&
         (!projectFilter || t.project_id === projectFilter) &&
-        (!q || t.title.toLowerCase().includes(q) || (t.description ?? '').toLowerCase().includes(q))
+        (!q ||
+          t.title.toLowerCase().includes(q) ||
+          (t.description ?? '').toLowerCase().includes(q) ||
+          (!!projectById.get(t.project_id) && projectMatchesSearch(projectById.get(t.project_id)!, q)))
     );
-  }, [tasks, view, projectFilter, search]);
+  }, [tasks, view, projectFilter, search, projectById]);
 
   // Open views: grouped by when they're due, meetings in their own group.
   const grouped = useMemo(() => {
