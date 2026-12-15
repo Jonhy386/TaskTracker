@@ -22,3 +22,8 @@ João plans each week and tracks his work in TaskTracker, from both his PC and h
 - A native Windows app (the installable PWA covers it).
 - Calendar integration.
 - Drag-and-drop day scheduling.
+
+## Status (15 Dec 2026)
+All six v1 items are built and live, plus: meetings as a task type (fixed slot, weekly repeat, On/Off in the plan, one-tap log), a Start timer on Today, a Dashboard tab (work only, 6 weeks / 6 work days chart), Settings split into Schedule / Projects / General, and screens that refresh after sync.
+
+**Next:** João uses it for a week, and his feedback drives v1.1. Known backlog: real desktop layout. Workspace folder rename is pending (do it at the end of a session, then fix the paths in `.mcp.json` and the `daily-email-tasks` scheduled task).
