@@ -2,11 +2,14 @@ export type TaskStatus = 'not_started' | 'in_progress' | 'done' | 'cancelled';
 
 export type PendingCaptureFailureReason = 'no_connection' | 'api_error' | 'malformed_response';
 
+export type ProjectKind = 'work' | 'personal';
+
 export interface Project {
   id: string;
   name: string;
   color: string;
   is_closed: number;
+  kind: ProjectKind;
 }
 
 export interface Task {

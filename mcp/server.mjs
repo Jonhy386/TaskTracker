@@ -106,7 +106,7 @@ server.registerTool(
   'list_projects',
   {
     description:
-      "List João's TaskTracker projects. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog).",
+      "List João's TaskTracker projects. kind is 'work' (counts toward weekly work capacity) or 'personal'. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog).",
     inputSchema: { include_closed: z.boolean().optional().describe('Include closed projects (default false)') },
     annotations: readOnly,
   },
@@ -114,7 +114,7 @@ server.registerTool(
     const projects = await listProjects();
     return projects
       .filter((p) => include_closed || !p.is_closed)
-      .map(({ id, name, color, is_closed, workspace_folder }) => ({ id, name, color, is_closed, workspace_folder }));
+      .map(({ id, name, color, is_closed, kind, workspace_folder }) => ({ id, name, color, is_closed, kind, workspace_folder }));
   })
 );
 
@@ -126,10 +126,11 @@ server.registerTool(
       name: z.string().min(1),
       workspace_folder: z.string().optional().describe('Workspace-relative folder, e.g. projects/receitas'),
       color: z.string().optional().describe('Hex color; picked automatically if omitted'),
+      kind: z.enum(['work', 'personal']).optional().describe("Default 'work'"),
     },
     annotations: write,
   },
-  safe(async ({ name, workspace_folder, color }) => {
+  safe(async ({ name, workspace_folder, color, kind }) => {
     const existing = await listProjects();
     if (existing.some((p) => p.name.toLowerCase() === name.toLowerCase())) throw new Error(`Project "${name}" already exists`);
     const [row] = await rest('POST', 'projects', {
@@ -139,6 +140,7 @@ server.registerTool(
       color: color ?? COLORS[existing.length % COLORS.length],
       is_closed: false,
       workspace_folder: workspace_folder ?? null,
+      kind: kind ?? 'work',
       updated_at: nowIso(),
     });
     return row;
@@ -148,12 +150,13 @@ server.registerTool(
 server.registerTool(
   'update_project',
   {
-    description: 'Rename a project, link it to a workspace folder, or close/reopen it.',
+    description: 'Rename a project, link it to a workspace folder, set it as work/personal, or close/reopen it.',
     inputSchema: {
       project: z.string().describe('Project id, name or workspace folder'),
       name: z.string().optional(),
       workspace_folder: z.string().nullable().optional(),
       is_closed: z.boolean().optional(),
+      kind: z.enum(['work', 'personal']).optional(),
     },
     annotations: write,
   },

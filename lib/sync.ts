@@ -133,6 +133,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         name: row.name,
         color: row.color,
         is_closed: !!row.is_closed,
+        kind: row.kind ?? 'work',
       };
     case 'tasks':
       return {
@@ -174,11 +175,12 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
   switch (table) {
     case 'projects':
       await db.runAsync(
-        'INSERT OR REPLACE INTO projects (id, name, color, is_closed) VALUES (?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO projects (id, name, color, is_closed, kind) VALUES (?, ?, ?, ?, ?)',
         row.id,
         row.name,
         row.color,
-        row.is_closed ? 1 : 0
+        row.is_closed ? 1 : 0,
+        row.kind ?? 'work'
       );
       return;
     case 'tasks':

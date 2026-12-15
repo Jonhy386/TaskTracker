@@ -6,6 +6,7 @@ import type {
   PendingCapture,
   PendingCaptureFailureReason,
   Project,
+  ProjectKind,
   Task,
   TaskStatus,
   TimeSession,
@@ -23,23 +24,25 @@ export async function listProjects(db: SQLiteDatabase, includeClosed = true): Pr
 export async function createProject(
   db: SQLiteDatabase,
   name: string,
-  color: string
+  color: string,
+  kind: ProjectKind = 'work'
 ): Promise<Project> {
   const id = generateId();
   await db.runAsync(
-    'INSERT INTO projects (id, name, color, is_closed) VALUES (?, ?, ?, 0)',
+    'INSERT INTO projects (id, name, color, is_closed, kind) VALUES (?, ?, ?, 0, ?)',
     id,
     name,
-    color
+    color,
+    kind
   );
   await enqueueSync(db, 'projects', id, 'upsert');
-  return { id, name, color, is_closed: 0 };
+  return { id, name, color, is_closed: 0, kind };
 }
 
 export async function updateProject(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Project, 'name' | 'color'>>
+  fields: Partial<Pick<Project, 'name' | 'color' | 'kind'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;

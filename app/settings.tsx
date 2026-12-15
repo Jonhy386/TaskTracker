@@ -10,7 +10,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import DateTimePicker from '../components/DateTimePickerCompat';
 import { showAlert } from '../lib/alert';
+import { formatDateDMY, formatHours, parseHours } from '../lib/format';
+import { fromDateKey, toDateKey, workWeek, type WorkSettings } from '../lib/workCalendar';
+import { getCachedWorkSettings, loadWorkSettings, saveWorkSettings } from '../lib/workSettings';
 import {
   getPushPermissionState,
   isPushSupported,
@@ -23,6 +27,8 @@ import { getApiKey, setApiKey } from '../lib/secure';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
 import { useSession } from '../lib/useSession';
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 const PALETTE = ['#4F46E5', '#059669', '#DC2626', '#D97706', '#7C3AED', '#0891B2', '#DB2777'];
 
@@ -40,6 +46,9 @@ export default function SettingsScreen() {
   const [editingColor, setEditingColor] = useState('');
   const [pushState, setPushState] = useState<PushSupportState>('unsupported');
   const [pushBusy, setPushBusy] = useState(false);
+  const [work, setWork] = useState<WorkSettings>(getCachedWorkSettings());
+  const [hoursText, setHoursText] = useState(String(getCachedWorkSettings().hoursPerDay));
+  const [showDayOffPicker, setShowDayOffPicker] = useState(false);
 
   const reload = useCallback(async () => {
     const [key, projectRows] = await Promise.all([getApiKey(), listProjects(db)]);
@@ -47,7 +56,65 @@ export default function SettingsScreen() {
     setApiKeySaved(!!key);
     setProjects(projectRows);
     setPushState(getPushPermissionState());
-  }, [db]);
+    if (session) {
+      const ws = await loadWorkSettings(session.user.id);
+      setWork(ws);
+      setHoursText(String(ws.hoursPerDay));
+    }
+  }, [db, session]);
+
+  async function updateWork(next: WorkSettings) {
+    setWork(next);
+    if (!session) return;
+    try {
+      await saveWorkSettings(session.user.id, next);
+    } catch (err) {
+      showAlert('Could not save', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function handleHoursBlur() {
+    const h = parseHours(hoursText);
+    if (!h || h > 24) {
+      setHoursText(String(work.hoursPerDay));
+      showAlert('Invalid hours', 'Enter hours per day, e.g. 7.5');
+      return;
+    }
+    setHoursText(String(h));
+    if (h !== work.hoursPerDay) updateWork({ ...work, hoursPerDay: h });
+  }
+
+  function toggleWorkDay(isoDay: number) {
+    const workDays = work.workDays.includes(isoDay)
+      ? work.workDays.filter((d) => d !== isoDay)
+      : [...work.workDays, isoDay].sort();
+    updateWork({ ...work, workDays });
+  }
+
+  function addDayOff(date: Date) {
+    const key = toDateKey(date);
+    if (work.daysOff.includes(key)) return;
+    updateWork({ ...work, daysOff: [...work.daysOff, key].sort() });
+  }
+
+  function removeDayOff(key: string) {
+    updateWork({ ...work, daysOff: work.daysOff.filter((d) => d !== key) });
+  }
+
+  async function toggleKind(project: Project) {
+    await updateProject(db, project.id, { kind: project.kind === 'work' ? 'personal' : 'work' });
+    reload();
+  }
+
+  const today = new Date();
+  const thisWeek = workWeek(work, today);
+  const nextWeek = workWeek(work, new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7));
+  const upcomingDaysOff = work.daysOff.filter((d) => d >= toDateKey(today));
+  const weekNote = (w: typeof thisWeek) =>
+    w.days
+      .filter((d) => d.reason && d.reason !== 'Not a work day')
+      .map((d) => `${WEEKDAYS[(fromDateKey(d.date).getDay() + 6) % 7]} ${d.reason}`)
+      .join(', ');
 
   useFocusEffect(
     useCallback(() => {
@@ -128,7 +195,72 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <Text style={styles.sectionTitle}>Notifications</Text>
+      <Text style={styles.sectionTitle}>Work capacity</Text>
+      <Text style={styles.helperText}>
+        Used to plan your work week. Portuguese holidays (and São João) are excluded automatically.
+      </Text>
+
+      <View style={styles.capacityBox}>
+        <Text style={styles.capacityLine}>
+          This week: <Text style={styles.capacityValue}>{formatHours(thisWeek.totalHours)}</Text>
+          {weekNote(thisWeek) ? <Text style={styles.capacityNote}>{'  ·  '}{weekNote(thisWeek)}</Text> : null}
+        </Text>
+        <Text style={styles.capacityLine}>
+          Next week: <Text style={styles.capacityValue}>{formatHours(nextWeek.totalHours)}</Text>
+          {weekNote(nextWeek) ? <Text style={styles.capacityNote}>{'  ·  '}{weekNote(nextWeek)}</Text> : null}
+        </Text>
+      </View>
+
+      <Text style={styles.fieldLabel}>Hours per day</Text>
+      <TextInput
+        style={[styles.input, styles.hoursInput]}
+        value={hoursText}
+        onChangeText={setHoursText}
+        onBlur={handleHoursBlur}
+        onSubmitEditing={handleHoursBlur}
+        keyboardType="decimal-pad"
+      />
+
+      <Text style={styles.fieldLabel}>Work days</Text>
+      <View style={styles.weekdayRow}>
+        {WEEKDAYS.map((label, i) => {
+          const on = work.workDays.includes(i + 1);
+          return (
+            <Pressable
+              key={label}
+              style={[styles.weekdayChip, on && styles.weekdayChipOn]}
+              onPress={() => toggleWorkDay(i + 1)}
+            >
+              <Text style={[styles.weekdayText, on && styles.weekdayTextOn]}>{label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+
+      <Text style={styles.fieldLabel}>Days off (vacation)</Text>
+      <View style={styles.weekdayRow}>
+        {upcomingDaysOff.map((key) => (
+          <Pressable key={key} style={styles.dayOffChip} onPress={() => removeDayOff(key)}>
+            <Text style={styles.weekdayText}>{formatDateDMY(key)}  ✕</Text>
+          </Pressable>
+        ))}
+        <Pressable style={[styles.dayOffChip, styles.addDayOffChip]} onPress={() => setShowDayOffPicker(true)}>
+          <Text style={styles.weekdayText}>＋ Add day off</Text>
+        </Pressable>
+      </View>
+      {showDayOffPicker && (
+        <DateTimePicker
+          value={new Date()}
+          mode="date"
+          display={Platform.OS === 'ios' ? 'inline' : 'default'}
+          onChange={(_event, selected) => {
+            setShowDayOffPicker(false);
+            if (selected) addDayOff(selected);
+          }}
+        />
+      )}
+
+      <Text style={[styles.sectionTitle, styles.projectsHeader]}>Notifications</Text>
       {Platform.OS !== 'web' ? (
         <Text style={styles.helperText}>Push notifications are only available on the web app for now.</Text>
       ) : !isPushSupported() ? (
@@ -176,7 +308,8 @@ export default function SettingsScreen() {
 
       <Text style={[styles.sectionTitle, styles.projectsHeader]}>Projects</Text>
       <Text style={styles.helperText}>
-        The only place new projects are created. Tasks can only pick from open projects.
+        The only place new projects are created. Tap Work/Personal to switch: only work projects count
+        toward your weekly capacity.
       </Text>
 
       {projects.map((p) =>
@@ -220,6 +353,15 @@ export default function SettingsScreen() {
             </Text>
             {!p.is_closed && (
               <>
+                <Pressable
+                  onPress={() => toggleKind(p)}
+                  hitSlop={8}
+                  style={[styles.kindBadge, p.kind === 'work' && styles.kindBadgeWork]}
+                >
+                  <Text style={[styles.kindText, p.kind === 'work' && styles.kindTextWork]}>
+                    {p.kind === 'work' ? 'Work' : 'Personal'}
+                  </Text>
+                </Pressable>
                 <Pressable onPress={() => startEditing(p)} hitSlop={8}>
                   <Text style={styles.editText}>Edit</Text>
                 </Pressable>
@@ -306,5 +448,22 @@ function createStyles(c: ThemeColors) {
       paddingVertical: 10,
     },
     addButtonText: { color: c.accentText, fontWeight: '600' },
+    capacityBox: { backgroundColor: c.surface, borderRadius: 10, padding: 12, gap: 6, marginBottom: 4 },
+    capacityLine: { fontSize: 14, color: c.textSecondary },
+    capacityValue: { fontSize: 16, fontWeight: '700', color: c.text },
+    capacityNote: { fontSize: 13, color: c.textMuted },
+    fieldLabel: { fontSize: 13, fontWeight: '600', color: c.textSecondary, marginTop: 16, marginBottom: 6 },
+    hoursInput: { width: 100 },
+    weekdayRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    weekdayChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: c.surfaceAlt },
+    weekdayChipOn: { backgroundColor: c.accent },
+    weekdayText: { fontSize: 13, lineHeight: 18, color: c.text },
+    weekdayTextOn: { color: c.accentText, fontWeight: '600' },
+    dayOffChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, backgroundColor: c.surfaceAlt },
+    addDayOffChip: { borderWidth: 1, borderColor: c.border, backgroundColor: 'transparent' },
+    kindBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, borderWidth: 1, borderColor: c.border, marginRight: 12 },
+    kindBadgeWork: { backgroundColor: c.accent, borderColor: c.accent },
+    kindText: { fontSize: 12, lineHeight: 16, color: c.textSecondary },
+    kindTextWork: { color: c.accentText, fontWeight: '600' },
   });
 }
