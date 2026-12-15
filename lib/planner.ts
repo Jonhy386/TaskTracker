@@ -233,6 +233,26 @@ export function planWeek(opts: {
     left[i] = round(left[i] - u.hours);
     if (u.due && target > u.due) late.push(t.id);
   }
+  // 2b) Tasks the planner would skip (other project kinds, no estimate, estimate
+  // used up, starting later) still go where they were moved by hand, with the
+  // hours they have left (0 if there's no estimate).
+  const unitIds = new Set(units.map((u) => u.task.id));
+  for (const t of tasks) {
+    const target = moves[t.id];
+    if (!target || target === 'removed' || unitIds.has(t.id)) continue;
+    if (isMeeting(t) || isRepeatingTask(t) || (t.status !== 'not_started' && t.status !== 'in_progress')) continue;
+    const i = days.findIndex((d) => d.date === target);
+    if (i < 0) continue;
+    const hours = Math.max(0, remainingHours(t));
+    days[i].items.push({ task_id: t.id, hours: round(hours), moved: true });
+    left[i] = round(left[i] - hours);
+    if (t.due_date && target > t.due_date) late.push(t.id);
+  }
+  const placedByHand = (id: string) => !!moves[id] && moves[id] !== 'removed';
+  for (const list of [missingEstimate, overEstimate]) {
+    for (let k = list.length - 1; k >= 0; k--) if (placedByHand(list[k])) list.splice(k, 1);
+  }
+
   days.forEach((day, i) => {
     if (day.date >= todayKey && left[i] < -0.001) overbooked.push(day.date);
     left[i] = Math.max(0, left[i]);

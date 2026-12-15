@@ -10,6 +10,7 @@ import {
   DEFAULT_PLAN_RULES,
   PLAN_RULE_LABELS,
   planWeek,
+  remainingHours,
   type PlanDay,
   type PlanItem,
   type PlanMoves,
@@ -21,7 +22,7 @@ import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
 import { useSession } from '../lib/useSession';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
-import { formatMeetingTime, occurrenceKey } from '../lib/meetings';
+import { formatMeetingTime, isMeeting, isRepeatingTask, occurrenceKey } from '../lib/meetings';
 import { loadWorkSettings } from '../lib/workSettings';
 import { getAutoZoom, useIsDesktop } from '../lib/useDesktop';
 import {
@@ -36,6 +37,11 @@ import {
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const REMOVE_ZONE = 72; // height of the drop zone at the bottom while dragging
 const EDGE = 70; // auto-scroll band
+// Desktop board sizes (px)
+const MIN_COL = 200; // narrowest readable day column
+const COL_GAP = 10;
+const BOARD_GAP = 16;
+const SIDE_W = 320;
 
 function addDays(d: Date, n: number) {
   const x = new Date(d);
@@ -82,6 +88,11 @@ export default function PlanWeekScreen() {
   // Meetings are fixed, so they're hidden unless asked for (their hours still count).
   const [showMeetings, setShowMeetings] = useState(false);
   const [moves, setMoves] = useState<PlanMoves>({});
+  // Hours per task already in saved plans of other weeks (for the Unplanned list).
+  const [elsewhere, setElsewhere] = useState<Record<string, number>>({});
+  const [workOnly, setWorkOnly] = useState(false);
+  const [pickDayFor, setPickDayFor] = useState<string | null>(null);
+  const [boardWidth, setBoardWidth] = useState(0);
 
   // --- Drag state ---
   // Desktop: the week as day columns side by side (drag works across columns).
@@ -106,12 +117,14 @@ export default function PlanWeekScreen() {
       if (!userId) return;
       setLoading(true);
       try {
-        const [taskRows, projectRows, saved, defaults] = await Promise.all([
+        const [taskRows, projectRows, saved, defaults, other] = await Promise.all([
           listTasks(db),
           listProjects(db),
           loadWeekPlan(userId, toDateKey(week)),
           loadDefaultRules(userId),
+          loadPlannedElsewhere(userId, toDateKey(week), toDateKey(startOfWeek(new Date()))),
         ]);
+        setElsewhere(other);
         setTasks(taskRows);
         setProjects(projectRows);
         setDefaultRules(defaults);
@@ -144,6 +157,7 @@ export default function PlanWeekScreen() {
       loadPlannedElsewhere(userId, toDateKey(monday), toDateKey(startOfWeek(new Date()))),
     ]);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
+    setElsewhere(plannedElsewhere);
     setTasks(taskRows);
     setProjects(projectRows);
     const plan = planWeek({
@@ -170,6 +184,7 @@ export default function PlanWeekScreen() {
 
   /** Moving by hand is a decision, so it's saved straight away. */
   function applyMove(taskId: string, target: string | null) {
+    setPickDayFor(null);
     const next = { ...moves };
     if (target) next[taskId] = target;
     else delete next[taskId];
@@ -356,8 +371,6 @@ export default function PlanWeekScreen() {
     );
   }
 
-  const taskTitles = (ids: string[]) =>
-    ids.map((id) => taskMap.get(id)).filter((t): t is Task => !!t);
 
   const weekNav = (
     <View style={[styles.weekNav, isDesktop && styles.weekNavDesktop]}>
@@ -447,6 +460,17 @@ export default function PlanWeekScreen() {
     (d) => d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day')
   );
 
+  // Desktop board layout, from the board's measured width. Wide: day columns
+  // plus the side column. Narrower: side column moves below, and day columns
+  // wrap into balanced rows (e.g. 3 + 2) so none gets thinner than MIN_COL.
+  const n = Math.max(1, visibleDays.length);
+  const sideBeside = boardWidth >= n * (MIN_COL + COL_GAP) + BOARD_GAP + SIDE_W;
+  const colsWidth = sideBeside ? boardWidth - SIDE_W - BOARD_GAP : boardWidth;
+  const fit = Math.max(1, Math.floor((colsWidth + COL_GAP) / (MIN_COL + COL_GAP)));
+  const perRow = Math.ceil(n / Math.ceil(n / fit));
+  const colWidth = boardWidth ? Math.floor((colsWidth - COL_GAP * (perRow - 1)) / perRow) - 1 : undefined;
+  const wrapped = perRow < n;
+
   const dayBox = (d: PlanDay) => {
     const date = fromDateKey(d.date);
     const used = usedHours(d);
@@ -464,6 +488,8 @@ export default function PlanWeekScreen() {
           styles.day,
           styles.dropTarget,
           isDesktop && styles.dayColumn,
+          isDesktop && colWidth != null && { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', width: colWidth },
+          isDesktop && wrapped && { minHeight: 220 },
           isDesktop && isToday && styles.dayToday,
           isDesktop && d.reason === 'Past' && styles.dayPast,
           hover === d.date && styles.dropHover,
@@ -513,76 +539,120 @@ export default function PlanWeekScreen() {
     );
   };
 
+  // --- Unplanned: open tasks that aren't on any day of this week ---
+  const inWeek = new Set(days.flatMap((d) => d.items.map((i) => i.task_id)));
+  const overflowHours = new Map(overflow.map((i) => [i.task_id, i.hours]));
+  const weekEnd = days.length ? days[days.length - 1].date : weekKey;
+  const dropDays = visibleDays.filter((d) => d.reason !== 'Past');
+  const isWork = (t: Task) => projectMap.get(t.project_id)?.kind === 'work' && !projectMap.get(t.project_id)?.is_closed;
+  const whyUnplanned = (t: Task): { text: string; warn?: boolean } => {
+    if (moves[t.id] === 'removed') return { text: 'Removed from this week' };
+    if (!isWork(t)) return { text: 'Not a work project' };
+    if (t.estimate_hours == null) return { text: 'No estimate', warn: true };
+    if (remainingHours(t) <= 0) return { text: 'Estimate used up', warn: true };
+    if (overflowHours.has(t.id)) return { text: `Doesn't fit · ${formatHours(overflowHours.get(t.id)!)}`, warn: true };
+    if (elsewhere[t.id]) return { text: 'Planned in another week' };
+    if (t.start_date && t.start_date > weekEnd) return { text: `Starts ${formatDateDMY(t.start_date).slice(0, 5)}` };
+    return { text: shown.kind === 'saved' ? 'New since the plan was saved' : 'Not planned' };
+  };
+  const unplanned = tasks
+    .filter(
+      (t) =>
+        (t.status === 'not_started' || t.status === 'in_progress') &&
+        !isMeeting(t) &&
+        !isRepeatingTask(t) &&
+        !inWeek.has(t.id) &&
+        (!workOnly || isWork(t))
+    )
+    .sort(
+      (a, b) =>
+        Number(isWork(b)) - Number(isWork(a)) ||
+        (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999') ||
+        a.title.localeCompare(b.title)
+    );
+
+  const unplannedRow = (t: Task) => {
+    const project = projectMap.get(t.project_id);
+    const why = whyUnplanned(t);
+    const picking = pickDayFor === t.id;
+    return (
+      <View key={t.id} style={[styles.item, styles.unplannedItem, isDesktop && styles.itemDesktop, drag?.taskId === t.id && styles.itemDragging]}>
+        <View style={styles.unplannedRow}>
+          {dropDays.length > 0 && (
+            <DragHandle
+              color={c.textMuted}
+              onStart={(y, x) => startDrag(t.id, 'unplanned', y, x)}
+              onMove={moveDrag}
+              onEnd={endDrag}
+            />
+          )}
+          <View style={[styles.dot, { backgroundColor: project?.color ?? '#999' }]} />
+          <Pressable style={{ flex: 1, minWidth: 0 }} onPress={() => router.push(`/task/${t.id}`)}>
+            <Text style={styles.itemTitle} numberOfLines={2}>
+              {t.title}
+            </Text>
+            <Text style={styles.itemMeta} numberOfLines={2}>
+              {project?.name ?? ''}
+              {t.due_date ? ` · due ${formatDateDMY(t.due_date).slice(0, 5)}` : ''}
+              {' · '}
+              <Text style={why.warn ? styles.warn : undefined}>{why.text}</Text>
+            </Text>
+          </Pressable>
+          {moves[t.id] === 'removed' && (
+            <Pressable hitSlop={8} onPress={() => applyMove(t.id, null)}>
+              <Text style={styles.link}>Restore</Text>
+            </Pressable>
+          )}
+          {dropDays.length > 0 && (
+            <Pressable hitSlop={8} onPress={() => setPickDayFor(picking ? null : t.id)} style={[styles.addBtn, picking && styles.toggleOn]}>
+              <Text style={[styles.toggleText, picking && styles.toggleTextOn]}>{picking ? 'Cancel' : '+ Day'}</Text>
+            </Pressable>
+          )}
+        </View>
+        {picking && (
+          <View style={styles.dayChips}>
+            {dropDays.map((d) => (
+              <Pressable key={d.date} style={styles.dayChip} onPress={() => applyMove(t.id, d.date)}>
+                <Text style={styles.dayChipText}>
+                  {WEEKDAY[fromDateKey(d.date).getDay()]} {formatDateDMY(d.date).slice(0, 2)}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const unplannedBox = (
+    <View style={[styles.day, isDesktop && styles.sideBox]}>
+      <View style={styles.unplannedHeader}>
+        <Text style={[styles.dayHeader, { marginBottom: 0, flex: 1 }]}>Unplanned · {unplanned.length}</Text>
+        <Pressable hitSlop={8} onPress={() => setWorkOnly((v) => !v)}>
+          <Text style={styles.link}>{workOnly ? 'Show all' : 'Work only'}</Text>
+        </Pressable>
+      </View>
+      <Text style={[styles.helper, { marginTop: 0, marginBottom: 6 }]}>
+        Drag ≡ onto a day, or use + Day.
+      </Text>
+      {unplanned.length === 0 ? <Text style={styles.free}>Everything is planned.</Text> : unplanned.map(unplannedRow)}
+    </View>
+  );
+
+  // Tasks partly planned this week: the hours that didn't fit.
+  const partlyPlanned = overflow.filter((i) => inWeek.has(i.task_id));
+
   const extras = (
     <>
-      {overflow.length > 0 && (
+      {unplannedBox}
+      {partlyPlanned.length > 0 && (
         <View style={[styles.day, isDesktop && styles.sideBox]}>
           <Text style={[styles.dayHeader, styles.warn]}>Doesn't fit this week</Text>
-          {overflow.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
-        </View>
-      )}
-
-      {Object.entries(moves).some(([, v]) => v === 'removed') && (
-        <View style={[styles.day, isDesktop && styles.sideBox]}>
-          <Text style={styles.dayHeader}>Removed from this week</Text>
-          {Object.entries(moves)
-            .filter(([, v]) => v === 'removed')
-            .map(([id]) => {
-              const t = taskMap.get(id);
-              if (!t) return null;
-              return (
-                <View key={id} style={styles.item}>
-                  <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                  <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
-                  <Pressable hitSlop={8} onPress={() => applyMove(id, null)}>
-                    <Text style={styles.link}>Restore</Text>
-                  </Pressable>
-                </View>
-              );
-            })}
-        </View>
-      )}
-
-      {draft && draft.plannedElsewhere.length > 0 && (
-        <View style={[styles.day, isDesktop && styles.sideBox]}>
-          <Text style={styles.dayHeader}>Already planned in another week</Text>
-          {draft.plannedElsewhere.map((it) => {
-            const t = taskMap.get(it.task_id);
-            if (!t) return null;
-            return (
-              <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-                <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-                <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
-                <Text style={styles.free}>{formatHours(it.hours)}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      )}
-      {draft && draft.missingEstimate.length > 0 && (
-        <View style={[styles.day, isDesktop && styles.sideBox]}>
-          <Text style={[styles.dayHeader, styles.warn]}>⚠ No estimate (left out) · {isDesktop ? 'click' : 'tap'} to add one</Text>
-          {taskTitles(draft.missingEstimate).map((t) => (
-            <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-              <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-              <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
-      {draft && draft.overEstimate.length > 0 && (
-        <View style={[styles.day, isDesktop && styles.sideBox]}>
-          <Text style={[styles.dayHeader, styles.warn]}>⚠ Estimate used up (left out)</Text>
-          {taskTitles(draft.overEstimate).map((t) => (
-            <Pressable key={t.id} style={styles.item} onPress={() => router.push(`/task/${t.id}`)}>
-              <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
-              <Text style={[styles.itemTitle, { flex: 1 }]}>{t.title}</Text>
-            </Pressable>
-          ))}
+          {partlyPlanned.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
         </View>
       )}
       <Text style={styles.helper}>
-        Only Work projects are planned. Drag ≡ to move a task to another day or out of the week (saved
+        The auto plan uses Work projects only. Drag ≡ to move a task to another day or out of the week (saved
         straight away). 🗓 Meetings are fixed to their day; {isDesktop ? 'click' : 'tap'} On/Off to leave one out.
       </Text>
       {Object.values(moves).some((v) => v !== 'removed') && (
@@ -646,9 +716,12 @@ export default function PlanWeekScreen() {
           ) : shown.kind === 'none' ? (
             <Text style={styles.empty}>No plan for this week yet. Press Generate plan.</Text>
           ) : (
-            <View style={styles.board}>
-              <View style={styles.columns}>{visibleDays.map(dayBox)}</View>
-              <View style={styles.sideCol}>{extras}</View>
+            <View
+              style={[styles.board, !sideBeside && { flexDirection: 'column', alignItems: 'stretch' }]}
+              onLayout={(e) => setBoardWidth(Math.floor(e.nativeEvent.layout.width))}
+            >
+              <View style={[styles.columns, !sideBeside && { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' }]}>{visibleDays.map(dayBox)}</View>
+              <View style={[styles.sideCol, !sideBeside && { width: '100%', maxWidth: 720 }]}>{extras}</View>
             </View>
           )}
         </ScrollView>
@@ -702,8 +775,15 @@ function createStyles(c: ThemeColors) {
     actionsDesktop: { marginTop: 0 },
     buttonDesktop: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto', paddingHorizontal: 18, paddingVertical: 9 },
     summaryDesktop: { flex: 1, minWidth: 260, marginTop: 0, gap: 4 },
-    board: { flexDirection: 'row', alignItems: 'flex-start', gap: 16, marginTop: 8 },
-    columns: { flex: 1, flexDirection: 'row', alignItems: 'stretch', gap: 10, minWidth: 0 },
+    board: { flexDirection: 'row', alignItems: 'flex-start', gap: BOARD_GAP, marginTop: 8 },
+    columns: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: COL_GAP, minWidth: 0 },
+    unplannedItem: { flexDirection: 'column', alignItems: 'stretch', gap: 6 },
+    unplannedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    unplannedHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+    addBtn: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, borderWidth: 1, borderColor: c.border },
+    dayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 4 },
+    dayChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: c.surfaceAlt },
+    dayChipText: { color: c.text, fontSize: 13 },
     dayColumn: {
       flex: 1,
       minWidth: 0,
@@ -717,7 +797,7 @@ function createStyles(c: ThemeColors) {
     dayToday: { borderColor: c.link },
     dayPast: { opacity: 0.6 },
     colHeader: { paddingHorizontal: 4, paddingBottom: 8, marginBottom: 6, borderBottomWidth: 1, borderBottomColor: c.border },
-    sideCol: { width: 320, flexShrink: 0 },
+    sideCol: { width: SIDE_W, flexShrink: 0 },
     sideBox: { marginTop: 0, marginBottom: 14 },
     itemDesktop: { backgroundColor: c.background, padding: 8, gap: 8 },
     weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
