@@ -290,8 +290,11 @@ export default function PlanWeekScreen() {
   const weekKey = toDateKey(monday);
   const rulesAreDefault = rules.join() === defaultRules.join();
 
-  const days: PlanDay[] = shown.kind === 'none' ? [] : shown.plan.days;
-  const overflow: PlanItem[] = shown.kind === 'none' ? [] : shown.plan.overflow;
+  // A saved plan is a snapshot: tasks cancelled or deleted after saving are
+  // left out here (and from the hours) until the plan is regenerated.
+  const live = (i: PlanItem) => tasks.length === 0 || (taskMap.has(i.task_id) && taskMap.get(i.task_id)!.status !== 'cancelled');
+  const days: PlanDay[] = shown.kind === 'none' ? [] : shown.plan.days.map((d) => ({ ...d, items: d.items.filter(live) }));
+  const overflow: PlanItem[] = shown.kind === 'none' ? [] : shown.plan.overflow.filter(live);
   const capacity = days.reduce((s, d) => s + d.capacity, 0);
   const meetingHoursOf = (d: PlanDay) =>
     Math.round(d.items.filter((i) => i.meeting && !i.excluded).reduce((x, i) => x + i.hours, 0) * 100) / 100;
