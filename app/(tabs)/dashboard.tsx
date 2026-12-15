@@ -67,7 +67,7 @@ export default function DashboardScreen() {
     const projects = new Map(projectRows.map((p) => [p.id, p]));
     const isWork = (projectId: string | null) => !!projectId && projects.get(projectId)?.kind === 'work';
 
-    // Hours per week (work only) and per project (this week, all kinds).
+    // Everything on the dashboard is work only; personal projects are left out.
     const trend = Array.from({ length: TREND_WEEKS }, (_, i) => {
       const start = addDays(firstMonday, i * 7);
       return { weekStart: toDateKey(start), logged: 0, capacity: workWeek(settings, start).totalHours };
@@ -79,7 +79,7 @@ export default function DashboardScreen() {
         const idx = trend.findIndex((w, i) => row.day >= w.weekStart && (i === trend.length - 1 || row.day < trend[i + 1].weekStart));
         if (idx >= 0) trend[idx].logged += hours;
       }
-      if (row.day >= weekKey && row.project_id) {
+      if (row.day >= weekKey && row.project_id && isWork(row.project_id)) {
         perProject.set(row.project_id, (perProject.get(row.project_id) ?? 0) + hours);
       }
     }
@@ -108,8 +108,8 @@ export default function DashboardScreen() {
       plan,
       planDone: round1(planDone),
       planTotal: round1(planTotal),
-      overdue: open.filter((t) => t.due_date && t.due_date < todayKey).sort(byDue),
-      dueThisWeek: open.filter((t) => t.due_date && t.due_date >= todayKey && t.due_date <= weekEnd).sort(byDue),
+      overdue: openWork.filter((t) => t.due_date && t.due_date < todayKey).sort(byDue),
+      dueThisWeek: openWork.filter((t) => t.due_date && t.due_date >= todayKey && t.due_date <= weekEnd).sort(byDue),
       noEstimate: openWork.filter((t) => t.estimate_hours == null),
       overEstimate: openWork.filter((t) => t.estimate_hours != null && remainingHours(t) <= 0),
       openWork,
@@ -228,7 +228,7 @@ export default function DashboardScreen() {
       {/* At risk */}
       {atRisk.length > 0 && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Coming up</Text>
+          <Text style={styles.cardTitle}>Coming up · work</Text>
           {atRisk.map((t) => {
             const late = t.due_date! < data.todayKey;
             return (
@@ -250,7 +250,7 @@ export default function DashboardScreen() {
       {/* Time by project */}
       <Pressable style={styles.card} onPress={() => router.push('/reports')}>
         <View style={styles.cardHeader}>
-          <Text style={styles.cardTitle}>Time by project · this week</Text>
+          <Text style={styles.cardTitle}>Work time by project · this week</Text>
           <Text style={styles.chev}>›</Text>
         </View>
         {data.byProject.length === 0 ? (
