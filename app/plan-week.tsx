@@ -1,8 +1,9 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { DragHandle } from '../components/DragHandle';
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, formatHours } from '../lib/format';
 import {
@@ -11,6 +12,7 @@ import {
   planWeek,
   type PlanDay,
   type PlanItem,
+  type PlanMoves,
   type PlanRule,
   type WeekPlan,
 } from '../lib/planner';
@@ -30,6 +32,8 @@ import {
 } from '../lib/weekPlans';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const REMOVE_ZONE = 72; // height of the drop zone at the bottom while dragging
+const EDGE = 70; // auto-scroll band
 
 function addDays(d: Date, n: number) {
   const x = new Date(d);
@@ -73,6 +77,22 @@ export default function PlanWeekScreen() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [excluded, setExcluded] = useState<string[]>([]);
+  const [moves, setMoves] = useState<PlanMoves>({});
+
+  // --- Drag state ---
+  type Rect = { top: number; bottom: number };
+  const [drag, setDrag] = useState<{ taskId: string; from: string; y: number } | null>(null);
+  const [hover, setHover] = useState<string | null>(null); // day date | 'remove'
+  const wrapRef = useRef<View>(null);
+  const scrollRef = useRef<ScrollView>(null);
+  const scrollY = useRef(0);
+  const dragInfo = useRef<{
+    wrap: Rect;
+    scrollAtStart: number;
+    days: { date: string; rect: Rect }[];
+    lastY: number;
+  } | null>(null);
+  const dayRefs = useRef(new Map<string, View | null>());
 
   const load = useCallback(
     async (week: Date) => {
@@ -90,6 +110,7 @@ export default function PlanWeekScreen() {
         setDefaultRules(defaults);
         setRules(saved?.rules?.length ? saved.rules : defaults);
         setExcluded(saved?.excluded ?? []);
+        setMoves(saved?.moves ?? {});
         setShown(saved ? { kind: 'saved', plan: saved } : { kind: 'none' });
       } finally {
         setLoading(false);
@@ -109,17 +130,106 @@ export default function PlanWeekScreen() {
     }, [load, monday])
   );
 
-  async function generate(nextExcluded: string[] = excluded) {
+  async function generate(nextExcluded: string[] = excluded, nextMoves: PlanMoves = moves, autoSave = false) {
     if (!userId) return;
     const settings = await loadWorkSettings(userId);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
     setTasks(taskRows);
     setProjects(projectRows);
-    setShown({
-      kind: 'draft',
-      plan: planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules, excluded: nextExcluded }),
+    const plan = planWeek({
+      tasks: taskRows,
+      projects: projectRows,
+      settings,
+      weekStart: monday,
+      rules,
+      excluded: nextExcluded,
+      moves: nextMoves,
     });
+    if (!autoSave) {
+      setShown({ kind: 'draft', plan });
+      return;
+    }
+    try {
+      setShown({ kind: 'saved', plan: await saveWeekPlan(userId, plan) });
+    } catch (err) {
+      setShown({ kind: 'draft', plan });
+      showAlert('Could not save', err instanceof Error ? err.message : String(err));
+    }
   }
+
+  /** Moving by hand is a decision, so it's saved straight away. */
+  function applyMove(taskId: string, target: string | null) {
+    const next = { ...moves };
+    if (target) next[taskId] = target;
+    else delete next[taskId];
+    setMoves(next);
+    generate(excluded, next, true);
+  }
+
+  // --- Drag and drop ---
+  const measure = (v: View | null) =>
+    new Promise<Rect | null>((resolve) => {
+      if (!v) return resolve(null);
+      v.measureInWindow((_x, y, _w, h) => resolve({ top: y, bottom: y + h }));
+    });
+
+  async function startDrag(taskId: string, from: string, y: number) {
+    setDrag({ taskId, from, y });
+    const wrap = await measure(wrapRef.current);
+    const days: { date: string; rect: Rect }[] = [];
+    for (const [date, ref] of dayRefs.current) {
+      const rect = await measure(ref);
+      if (rect) days.push({ date, rect });
+    }
+    dragInfo.current = { wrap: wrap ?? { top: 0, bottom: 9999 }, scrollAtStart: scrollY.current, days, lastY: y };
+  }
+
+  function targetAt(y: number): string | null {
+    const info = dragInfo.current;
+    if (!info) return null;
+    if (y > info.wrap.bottom - REMOVE_ZONE) return 'remove';
+    const shift = scrollY.current - info.scrollAtStart;
+    const hit = info.days.find((d) => y >= d.rect.top - shift && y <= d.rect.bottom - shift);
+    return hit?.date ?? null;
+  }
+
+  function moveDrag(y: number) {
+    if (dragInfo.current) dragInfo.current.lastY = y;
+    setDrag((d) => (d ? { ...d, y } : d));
+    setHover(targetAt(y));
+  }
+
+  function endDrag(dropped: boolean) {
+    const d = drag;
+    const target = dropped && dragInfo.current ? targetAt(dragInfo.current.lastY) : null;
+    setDrag(null);
+    setHover(null);
+    dragInfo.current = null;
+    if (!d || !target) return;
+    if (target === 'remove') applyMove(d.taskId, 'removed');
+    else if (target !== d.from) applyMove(d.taskId, target);
+  }
+
+  // Auto-scroll while holding a task near the top or bottom edge.
+  useEffect(() => {
+    if (!drag) return;
+    const timer = setInterval(() => {
+      const info = dragInfo.current;
+      if (!info) return;
+      const y = info.lastY;
+      let dy = 0;
+      if (y < info.wrap.top + EDGE) dy = -10;
+      else if (y > info.wrap.bottom - REMOVE_ZONE - EDGE && y < info.wrap.bottom - REMOVE_ZONE) dy = 10;
+      if (dy) {
+        const next = Math.max(0, scrollY.current + dy);
+        scrollRef.current?.scrollTo({ y: next, animated: false });
+        scrollY.current = next;
+        setHover(targetAt(y));
+      }
+    }, 16);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [!!drag]);
 
   async function save() {
     if (!userId || shown.kind !== 'draft') return;
@@ -171,12 +281,28 @@ export default function PlanWeekScreen() {
   const planned = days.filter((d) => d.capacity > 0).reduce((s, d) => s + usedHours(d), 0);
   const draft = shown.kind === 'draft' ? shown.plan : null;
 
-  function renderItem(item: PlanItem, key: string, late = false, day?: PlanDay) {
+  function renderItem(item: PlanItem, key: string, late = false, day?: PlanDay, from = day?.date ?? 'overflow') {
     const task = taskMap.get(item.task_id);
     const project = task ? projectMap.get(task.project_id) : undefined;
     const finished = task?.status === 'done' || task?.status === 'cancelled';
+    const draggable = !item.meeting && !finished && (!day || day.reason !== 'Past');
+    const isDragged = drag?.taskId === item.task_id;
+    // Works for saved plans too (not only fresh drafts).
+    const isLate = late || (!item.meeting && !!day && !!task?.due_date && day.date > task.due_date);
     return (
-      <Pressable key={key} style={styles.item} onPress={() => task && router.push(`/task/${task.id}`)}>
+      <Pressable
+        key={key}
+        style={[styles.item, isDragged && styles.itemDragging]}
+        onPress={() => task && router.push(`/task/${task.id}`)}
+      >
+        {draggable && (
+          <DragHandle
+            color={c.textMuted}
+            onStart={(y) => startDrag(item.task_id, from, y)}
+            onMove={moveDrag}
+            onEnd={endDrag}
+          />
+        )}
         <View style={[styles.dot, { backgroundColor: project?.color ?? '#999' }]} />
         <View style={{ flex: 1 }}>
           <Text style={[styles.itemTitle, (finished || item.excluded) && styles.finished]} numberOfLines={2}>
@@ -187,7 +313,8 @@ export default function PlanWeekScreen() {
           <Text style={styles.itemMeta}>
             {project?.name ?? ''}
             {task?.due_date ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
-            {late ? ' · ⚠ after due date' : ''}
+            {item.moved ? ' · ✋ moved' : ''}
+            {isLate ? ' · ⚠ after due date' : ''}
             {item.meeting && !item.excluded && day && day.capacity === 0 && day.reason !== 'Past'
               ? ` · ⚠ ${day.reason}`
               : ''}
@@ -211,7 +338,15 @@ export default function PlanWeekScreen() {
     ids.map((id) => taskMap.get(id)).filter((t): t is Task => !!t);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <View ref={wrapRef} style={styles.container}>
+    <ScrollView
+      ref={scrollRef}
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      scrollEnabled={!drag}
+      scrollEventThrottle={16}
+      onScroll={(e) => (scrollY.current = e.nativeEvent.contentOffset.y)}
+    >
       <View style={styles.weekNav}>
         <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, -7))}>
           <Text style={styles.navArrow}>‹</Text>
@@ -290,9 +425,17 @@ export default function PlanWeekScreen() {
             .map((d) => {
               const date = fromDateKey(d.date);
               const used = usedHours(d);
-              const over = d.reason !== 'Past' && d.items.some((i) => i.meeting && !i.excluded) && used > d.capacity + 0.001;
+              const over = d.reason !== 'Past' && used > d.capacity + 0.001;
+              const canDrop = d.reason !== 'Past';
               return (
-                <View key={d.date} style={styles.day}>
+                <View
+                  key={d.date}
+                  ref={(r) => {
+                    if (canDrop) dayRefs.current.set(d.date, r);
+                    else dayRefs.current.delete(d.date);
+                  }}
+                  style={[styles.day, styles.dropTarget, hover === d.date && styles.dropHover]}
+                >
                   <Text style={styles.dayHeader}>
                     {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
                     <Text style={styles.dayMeta}>
@@ -311,7 +454,28 @@ export default function PlanWeekScreen() {
           {overflow.length > 0 && (
             <View style={styles.day}>
               <Text style={[styles.dayHeader, styles.warn]}>Doesn't fit this week</Text>
-              {overflow.map((it, idx) => renderItem(it, `of-${idx}`))}
+              {overflow.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
+            </View>
+          )}
+
+          {Object.entries(moves).some(([, v]) => v === 'removed') && (
+            <View style={styles.day}>
+              <Text style={styles.dayHeader}>Removed from this week</Text>
+              {Object.entries(moves)
+                .filter(([, v]) => v === 'removed')
+                .map(([id]) => {
+                  const t = taskMap.get(id);
+                  if (!t) return null;
+                  return (
+                    <View key={id} style={styles.item}>
+                      <View style={[styles.dot, { backgroundColor: projectMap.get(t.project_id)?.color ?? '#999' }]} />
+                      <Text style={[styles.itemTitle, styles.finished, { flex: 1 }]}>{t.title}</Text>
+                      <Pressable hitSlop={8} onPress={() => applyMove(id, null)}>
+                        <Text style={styles.link}>Restore</Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
             </View>
           )}
 
@@ -338,11 +502,38 @@ export default function PlanWeekScreen() {
             </View>
           )}
           <Text style={styles.helper}>
-            Only Work projects are planned. 🗓 Meetings are fixed to their day; tap On/Off to leave one out.
+            Only Work projects are planned. Drag ≡ to move a task to another day or out of the week (saved
+            straight away). 🗓 Meetings are fixed to their day; tap On/Off to leave one out.
           </Text>
+          {Object.values(moves).some((v) => v !== 'removed') && (
+            <Pressable onPress={() => {
+              const kept = Object.fromEntries(Object.entries(moves).filter(([, v]) => v === 'removed'));
+              setMoves(kept);
+              generate(excluded, kept, true);
+            }}>
+              <Text style={[styles.link, { marginTop: 8 }]}>Undo manual moves</Text>
+            </Pressable>
+          )}
         </>
       )}
     </ScrollView>
+
+    {drag && (
+      <>
+        <View
+          pointerEvents="none"
+          style={[styles.ghost, { top: drag.y - (dragInfo.current?.wrap.top ?? 0) - 22 }]}
+        >
+          <Text style={styles.itemTitle} numberOfLines={1}>
+            {taskMap.get(drag.taskId)?.title ?? ''}
+          </Text>
+        </View>
+        <View pointerEvents="none" style={[styles.removeZone, hover === 'remove' && styles.removeZoneHover]}>
+          <Text style={styles.removeText}>🗑  Remove from this week</Text>
+        </View>
+      </>
+    )}
+    </View>
   );
 }
 
@@ -406,6 +597,38 @@ function createStyles(c: ThemeColors) {
     itemHours: { color: c.text, fontSize: 14, fontWeight: '600' },
     finished: { textDecorationLine: 'line-through', color: c.textMuted },
     free: { color: c.textMuted, fontSize: 13, marginLeft: 4 },
+    itemDragging: { opacity: 0.35 },
+    // Same box with or without a drag, so nothing shifts when dragging starts.
+    dropTarget: { borderRadius: 10, borderWidth: 1, borderColor: 'transparent', padding: 4, marginHorizontal: -5 },
+    dropHover: { borderColor: c.link, borderStyle: 'dashed', backgroundColor: c.surfaceAlt },
+    ghost: {
+      position: 'absolute',
+      left: 24,
+      right: 24,
+      padding: 12,
+      borderRadius: 10,
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.link,
+      shadowColor: '#000',
+      shadowOpacity: 0.3,
+      shadowRadius: 8,
+      elevation: 6,
+    },
+    removeZone: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      bottom: 0,
+      height: REMOVE_ZONE,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: c.surfaceAlt,
+      borderTopWidth: 1,
+      borderColor: c.border,
+    },
+    removeZoneHover: { backgroundColor: c.danger },
+    removeText: { color: c.text, fontWeight: '600' },
     toggle: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, borderWidth: 1, borderColor: c.border, marginLeft: 4 },
     toggleOn: { backgroundColor: c.accent, borderColor: c.accent },
     toggleText: { fontSize: 12, lineHeight: 16, color: c.textSecondary },

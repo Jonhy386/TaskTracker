@@ -23,7 +23,12 @@ export interface PlanItem {
   meeting?: boolean;
   /** Meeting switched off for this plan: shown, but its hours stay free. */
   excluded?: boolean;
+  /** Placed here by hand (dragged). */
+  moved?: boolean;
 }
+
+/** Manual moves for one week: task id -> day ('YYYY-MM-DD') or 'removed'. */
+export type PlanMoves = Record<string, string>;
 
 export interface PlanDay {
   date: string;
@@ -50,6 +55,9 @@ export interface WeekPlan {
   /** Meeting occurrences on a holiday, day off or non-work day ('id@date'). */
   meetingsOnDayOff: string[];
   excluded: string[];
+  moves: PlanMoves;
+  /** Tasks taken out of this week by hand. */
+  removed: PlanItem[];
   capacity: number;
   planned: number;
 }
@@ -94,9 +102,11 @@ export function planWeek(opts: {
   today?: Date;
   /** Meeting occurrences switched off ('taskId@YYYY-MM-DD'). */
   excluded?: string[];
+  moves?: PlanMoves;
 }): WeekPlan {
   const { tasks, projects, settings, weekStart, rules } = opts;
   const excluded = new Set(opts.excluded ?? []);
+  const moves = opts.moves ?? {};
   const todayKey = toDateKey(opts.today ?? new Date());
   const projectMap = new Map(projects.map((p) => [p.id, p]));
   const weekKey = toDateKey(weekStart);
@@ -131,8 +141,6 @@ export function planWeek(opts: {
       if (!isPast && day.reason && day.reason !== 'Past') meetingsOnDayOff.push(key);
       left[i] = round(left[i] - hours);
     }
-    if (!isPast && left[i] < -0.001) overbooked.push(day.date);
-    left[i] = Math.max(0, left[i]);
   });
 
   // 2) Then the normal tasks.
@@ -144,6 +152,8 @@ export function planWeek(opts: {
       !projectMap.get(t.project_id)?.is_closed
   );
 
+  const overflow: PlanItem[] = [];
+  const late: string[] = [];
   const missingEstimate: string[] = [];
   const overEstimate: string[] = [];
   const plannable: Task[] = [];
@@ -161,11 +171,30 @@ export function planWeek(opts: {
     }
     return 0;
   };
-  const pinned = plannable.filter((t) => t.pinned_week === weekKey).sort(byRules);
-  const rest = plannable.filter((t) => t.pinned_week !== weekKey).sort(byRules);
+  // 2a) Tasks moved by hand: the whole remainder goes on that day, even if it doesn't fit.
+  const removed: PlanItem[] = [];
+  const isAuto = (t: Task) => !moves[t.id];
+  for (const t of plannable) {
+    const target = moves[t.id];
+    if (!target) continue;
+    if (target === 'removed') {
+      removed.push({ task_id: t.id, hours: remainingHours(t) });
+      continue;
+    }
+    const i = days.findIndex((d) => d.date === target);
+    if (i < 0) continue; // a move saved for another week: ignore
+    days[i].items.push({ task_id: t.id, hours: remainingHours(t), moved: true });
+    left[i] = round(left[i] - remainingHours(t));
+    if (t.due_date && target > t.due_date) late.push(t.id);
+  }
+  days.forEach((day, i) => {
+    if (day.date >= todayKey && left[i] < -0.001) overbooked.push(day.date);
+    left[i] = Math.max(0, left[i]);
+  });
 
-  const overflow: PlanItem[] = [];
-  const late: string[] = [];
+  const pinned = plannable.filter((t) => isAuto(t) && t.pinned_week === weekKey).sort(byRules);
+  const rest = plannable.filter((t) => isAuto(t) && t.pinned_week !== weekKey).sort(byRules);
+
 
   for (const task of [...pinned, ...rest]) {
     let need = remainingHours(task);
@@ -197,6 +226,8 @@ export function planWeek(opts: {
     overbooked,
     meetingsOnDayOff,
     excluded: [...excluded],
+    moves,
+    removed,
     capacity,
     planned,
   };

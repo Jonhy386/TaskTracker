@@ -200,3 +200,7 @@ alter table tasks add column if not exists repeat_days text;  -- ISO weekdays '1
 
 -- Meeting occurrences switched off in a saved week plan: ['<task_id>@YYYY-MM-DD']
 alter table week_plans add column if not exists excluded jsonb not null default '[]';
+
+-- See migrations/2026-12-plan-moves.sql
+-- Manual moves in Plan my week (Dec 2026): { "<task_id>": "YYYY-MM-DD" | "removed" }
+alter table week_plans add column if not exists moves jsonb not null default '{}';

@@ -2,7 +2,7 @@
 // (user_settings.plan_rules). Cloud-only like work settings, with a
 // localStorage cache on web so Today can show the plan offline.
 import { Platform } from 'react-native';
-import { DEFAULT_PLAN_RULES, type PlanDay, type PlanItem, type PlanRule } from './planner';
+import { DEFAULT_PLAN_RULES, type PlanDay, type PlanItem, type PlanMoves, type PlanRule } from './planner';
 import { supabase } from './supabase';
 
 export interface SavedWeekPlan {
@@ -12,6 +12,7 @@ export interface SavedWeekPlan {
   overflow: PlanItem[];
   /** Meeting occurrences switched off ('taskId@YYYY-MM-DD'). */
   excluded?: string[];
+  moves?: PlanMoves;
   updated_at: string;
 }
 
@@ -44,7 +45,7 @@ export function getCachedWeekPlan(weekStart: string): SavedWeekPlan | null {
 export async function loadWeekPlan(userId: string, weekStart: string): Promise<SavedWeekPlan | null> {
   const { data, error } = await supabase
     .from('week_plans')
-    .select('week_start, rules, days, overflow, excluded, updated_at')
+    .select('week_start, rules, days, overflow, excluded, moves, updated_at')
     .eq('user_id', userId)
     .eq('week_start', weekStart)
     .maybeSingle();
@@ -55,7 +56,7 @@ export async function loadWeekPlan(userId: string, weekStart: string): Promise<S
 
 export async function saveWeekPlan(
   userId: string,
-  plan: { weekStart: string; rules: PlanRule[]; days: PlanDay[]; overflow: PlanItem[]; excluded: string[] }
+  plan: { weekStart: string; rules: PlanRule[]; days: PlanDay[]; overflow: PlanItem[]; excluded: string[]; moves: PlanMoves }
 ): Promise<SavedWeekPlan> {
   const row: SavedWeekPlan = {
     week_start: plan.weekStart,
@@ -63,6 +64,7 @@ export async function saveWeekPlan(
     days: plan.days,
     overflow: plan.overflow,
     excluded: plan.excluded,
+    moves: plan.moves,
     updated_at: new Date().toISOString(),
   };
   const { error } = await supabase.from('week_plans').upsert({ user_id: userId, ...row });
