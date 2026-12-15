@@ -1,13 +1,21 @@
-import { useFocusEffect, useRouter } from 'expo-router';
-import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useMemo, useState } from 'react';
-import { FlatList, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ElapsedTime } from '../../components/ElapsedTime';
-import { SwipeableRow } from '../../components/SwipeableRow';
-import { showAlert } from '../../lib/alert';
-import { formatDuration, formatDueDate, formatHours } from '../../lib/format';
-import { hapticImpact, hapticSuccess, hapticWarning } from '../../lib/haptics';
+import { useFocusEffect, useRouter } from "expo-router";
+import { useSQLiteContext } from "expo-sqlite";
+import { useCallback, useMemo, useState } from "react";
+import {
+  FlatList,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ElapsedTime } from "../../components/ElapsedTime";
+import { SwipeableRow } from "../../components/SwipeableRow";
+import { showAlert } from "../../lib/alert";
+import { formatDuration, formatDueDate, formatHours } from "../../lib/format";
+import { hapticImpact, hapticSuccess, hapticWarning } from "../../lib/haptics";
 import {
   deleteTask,
   getRunningSession,
@@ -15,16 +23,16 @@ import {
   listTasks,
   markTaskDone,
   stopTimer,
-} from '../../lib/queries';
-import { useThemeColors, type ThemeColors } from '../../lib/theme';
-import type { Project, Task, TaskStatus, TimeSession } from '../../lib/types';
+} from "../../lib/queries";
+import { useThemeColors, type ThemeColors } from "../../lib/theme";
+import type { Project, Task, TaskStatus, TimeSession } from "../../lib/types";
 
 const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
-  { label: 'Active', value: null },
-  { label: 'Not started', value: 'not_started' },
-  { label: 'In progress', value: 'in_progress' },
-  { label: 'Done', value: 'done' },
-  { label: 'Cancelled', value: 'cancelled' },
+  { label: "Active", value: null },
+  { label: "Not started", value: "not_started" },
+  { label: "In progress", value: "in_progress" },
+  { label: "Done", value: "done" },
+  { label: "Cancelled", value: "cancelled" },
 ];
 
 export default function TasksScreen() {
@@ -38,7 +46,7 @@ export default function TasksScreen() {
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatus | null>(null);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState("");
 
   const reload = useCallback(async () => {
     const [taskRows, projectRows, runningSession] = await Promise.all([
@@ -54,7 +62,9 @@ export default function TasksScreen() {
     // tasks by default; pick "Done" or "Cancelled" above to see them.
     const visibleTasks =
       statusFilter === null
-        ? taskRows.filter((t) => t.status !== 'done' && t.status !== 'cancelled')
+        ? taskRows.filter(
+            (t) => t.status !== "done" && t.status !== "cancelled",
+          )
         : taskRows;
     setTasks(visibleTasks);
     setProjects(projectRows);
@@ -64,24 +74,28 @@ export default function TasksScreen() {
   useFocusEffect(
     useCallback(() => {
       reload();
-    }, [reload])
+    }, [reload]),
   );
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
 
   function handleDelete(task: Task) {
-    showAlert('Delete task?', `"${task.title}" and its tracked time will be removed.`, [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          hapticWarning();
-          await deleteTask(db, task.id);
-          reload();
+    showAlert(
+      "Delete task?",
+      `"${task.title}" and its tracked time will be removed.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            hapticWarning();
+            await deleteTask(db, task.id);
+            reload();
+          },
         },
-      },
-    ]);
+      ],
+    );
   }
 
   async function handleComplete(task: Task) {
@@ -94,11 +108,17 @@ export default function TasksScreen() {
     <View style={styles.container}>
       {running && running.task_id === null && (
         <View style={styles.projectTimerBanner}>
-          <Pressable style={styles.projectTimerInfo} onPress={() => router.push('/log-time')}>
+          <Pressable
+            style={styles.projectTimerInfo}
+            onPress={() => router.push("/log-time")}
+          >
             <Text style={styles.projectTimerText}>
-              ⏱ {projectById.get(running.project_id)?.name ?? 'Project'} —{' '}
+              ⏱ {projectById.get(running.project_id)?.name ?? "Project"} —{" "}
             </Text>
-            <ElapsedTime startTime={running.start_time} style={styles.projectTimerText} />
+            <ElapsedTime
+              startTime={running.start_time}
+              style={styles.projectTimerText}
+            />
           </Pressable>
           <Pressable
             style={styles.projectTimerStop}
@@ -122,24 +142,36 @@ export default function TasksScreen() {
         clearButtonMode="while-editing"
       />
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.filterRow}
+        contentContainerStyle={styles.filterRowContent}
+      >
         <FilterChip
           label="All projects"
           active={projectFilter === null}
           onPress={() => setProjectFilter(null)}
         />
-        {projects.map((p) => (
-          <FilterChip
-            key={p.id}
-            label={p.name}
-            color={p.color}
-            active={projectFilter === p.id}
-            onPress={() => setProjectFilter(p.id)}
-          />
-        ))}
+        {projects
+          .filter((p) => !p.is_closed || p.id === projectFilter)
+          .map((p) => (
+            <FilterChip
+              key={p.id}
+              label={p.name}
+              color={p.color}
+              active={projectFilter === p.id}
+              onPress={() => setProjectFilter(p.id)}
+            />
+          ))}
       </ScrollView>
 
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.filterRow}
+        contentContainerStyle={styles.filterRowContent}
+      >
         {STATUS_FILTERS.map((f) => (
           <FilterChip
             key={f.label}
@@ -153,12 +185,16 @@ export default function TasksScreen() {
       <FlatList
         data={tasks}
         keyExtractor={(t) => t.id}
-        contentContainerStyle={[styles.listContent, { paddingBottom: 100 + insets.bottom }]}
+        contentContainerStyle={[
+          styles.listContent,
+          { paddingBottom: 100 + insets.bottom },
+        ]}
         ListEmptyComponent={<Text style={styles.emptyText}>No tasks yet.</Text>}
         renderItem={({ item }) => {
           const project = projectById.get(item.project_id);
           const isRunning = running?.task_id === item.id;
-          const canComplete = item.status !== 'done' && item.status !== 'cancelled';
+          const canComplete =
+            item.status !== "done" && item.status !== "cancelled";
           return (
             <SwipeableRow
               onDelete={() => handleDelete(item)}
@@ -168,24 +204,32 @@ export default function TasksScreen() {
                 style={styles.taskRow}
                 onPress={() => router.push(`/task/${item.id}`)}
               >
-                <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                <View
+                  style={[
+                    styles.colorDot,
+                    { backgroundColor: project?.color ?? "#999" },
+                  ]}
+                />
                 <View style={styles.taskInfo}>
                   <Text style={styles.taskTitle}>{item.title}</Text>
                   <Text style={styles.taskMeta}>
-                    {project?.name ?? 'Unknown project'}
-                    {item.due_date ? ` · ${formatDueDate(item.due_date)}` : ''}
+                    {project?.name ?? "Unknown project"}
+                    {item.due_date ? ` · ${formatDueDate(item.due_date)}` : ""}
                     {item.estimate_hours != null
-                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : 'est. '}${formatHours(item.estimate_hours)}`
+                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(item.estimate_hours)}`
                       : item.total_time_seconds > 0
                         ? ` · ${formatDuration(item.total_time_seconds)}`
-                        : ''}
-                    {item.created_by === 'claude' ? ' · 🤖 Claude' : ''}
+                        : ""}
+                    {item.created_by === "claude" ? " · 🤖 Claude" : ""}
                   </Text>
                 </View>
                 {isRunning && running ? (
                   <View style={styles.runningBadge}>
                     <Text style={styles.runningDot}>●</Text>
-                    <ElapsedTime startTime={running.start_time} style={styles.runningText} />
+                    <ElapsedTime
+                      startTime={running.start_time}
+                      style={styles.runningText}
+                    />
                   </View>
                 ) : (
                   <StatusBadge status={item.status} />
@@ -197,10 +241,13 @@ export default function TasksScreen() {
       />
 
       <View style={[styles.fabRow, { bottom: 24 + insets.bottom }]}>
-        <Pressable style={styles.fab} onPress={() => router.push('/capture')}>
+        <Pressable style={styles.fab} onPress={() => router.push("/capture")}>
           <Text style={styles.fabText}>🎤</Text>
         </Pressable>
-        <Pressable style={[styles.fab, styles.fabPrimary]} onPress={() => router.push('/new-task')}>
+        <Pressable
+          style={[styles.fab, styles.fabPrimary]}
+          onPress={() => router.push("/new-task")}
+        >
           <Text style={styles.fabTextBold}>＋</Text>
         </Pressable>
       </View>
@@ -230,7 +277,9 @@ function FilterChip({
         color && active ? { backgroundColor: color } : null,
       ]}
     >
-      <Text style={[styles.chipText, active && styles.chipTextActive]}>{label}</Text>
+      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -239,10 +288,10 @@ function StatusBadge({ status }: { status: TaskStatus }) {
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
   const labels: Record<TaskStatus, string> = {
-    not_started: 'Not started',
-    in_progress: 'In progress',
-    done: 'Done',
-    cancelled: 'Cancelled',
+    not_started: "Not started",
+    in_progress: "In progress",
+    done: "Done",
+    cancelled: "Cancelled",
   };
   return (
     <View style={styles.statusBadge}>
@@ -255,24 +304,24 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     projectTimerBanner: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
       marginHorizontal: 12,
       marginTop: 8,
       padding: 12,
       borderRadius: 10,
       backgroundColor: c.warningBg,
     },
-    projectTimerInfo: { flexDirection: 'row', flex: 1 },
-    projectTimerText: { fontSize: 14, fontWeight: '600', color: c.warning },
+    projectTimerInfo: { flexDirection: "row", flex: 1 },
+    projectTimerText: { fontSize: 14, fontWeight: "600", color: c.warning },
     projectTimerStop: {
       backgroundColor: c.danger,
       borderRadius: 8,
       paddingHorizontal: 14,
       paddingVertical: 6,
     },
-    projectTimerStopText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+    projectTimerStopText: { color: "#fff", fontWeight: "600", fontSize: 13 },
     searchInput: {
       marginHorizontal: 12,
       marginTop: 8,
@@ -285,9 +334,9 @@ function createStyles(c: ThemeColors) {
       color: c.text,
     },
     fabRow: {
-      position: 'absolute',
+      position: "absolute",
       right: 24,
-      flexDirection: 'column',
+      flexDirection: "column",
       gap: 12,
     },
     fab: {
@@ -297,9 +346,9 @@ function createStyles(c: ThemeColors) {
       backgroundColor: c.surface,
       borderWidth: 1,
       borderColor: c.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-      shadowColor: '#000',
+      alignItems: "center",
+      justifyContent: "center",
+      shadowColor: "#000",
       shadowOffset: { width: 0, height: 2 },
       shadowOpacity: 0.25,
       shadowRadius: 4,
@@ -307,8 +356,15 @@ function createStyles(c: ThemeColors) {
     },
     fabPrimary: { backgroundColor: c.accent, borderWidth: 0 },
     fabText: { fontSize: 22 },
-    fabTextBold: { fontSize: 26, fontWeight: '600', color: c.accentText },
-    filterRow: { flexGrow: 0, paddingHorizontal: 12, paddingTop: 8 },
+    fabTextBold: { fontSize: 26, fontWeight: "600", color: c.accentText },
+    // flexShrink 0 + vertical padding: on web the horizontal ScrollView was
+    // collapsing and cutting off the bottom of the chips.
+    filterRow: { flexGrow: 0, flexShrink: 0, marginTop: 8 },
+    filterRowContent: {
+      paddingHorizontal: 12,
+      paddingVertical: 2,
+      alignItems: "center",
+    },
     chip: {
       paddingHorizontal: 12,
       paddingVertical: 6,
@@ -317,13 +373,13 @@ function createStyles(c: ThemeColors) {
       marginRight: 8,
     },
     chipActive: { backgroundColor: c.accent },
-    chipText: { fontSize: 13, color: c.text },
-    chipTextActive: { color: c.accentText, fontWeight: '600' },
+    chipText: { fontSize: 13, lineHeight: 18, color: c.text },
+    chipTextActive: { color: c.accentText, fontWeight: "600" },
     listContent: { padding: 12, gap: 8 },
-    emptyText: { textAlign: 'center', marginTop: 40, color: c.textMuted },
+    emptyText: { textAlign: "center", marginTop: 40, color: c.textMuted },
     taskRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
+      flexDirection: "row",
+      alignItems: "center",
       padding: 12,
       borderRadius: 10,
       backgroundColor: c.surface,
@@ -332,11 +388,11 @@ function createStyles(c: ThemeColors) {
     },
     colorDot: { width: 10, height: 10, borderRadius: 5 },
     taskInfo: { flex: 1 },
-    taskTitle: { fontSize: 16, fontWeight: '600', color: c.text },
+    taskTitle: { fontSize: 16, fontWeight: "600", color: c.text },
     taskMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
-    runningBadge: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-    runningDot: { color: '#E11D48', fontSize: 10 },
-    runningText: { fontSize: 13, fontWeight: '600', color: '#E11D48' },
+    runningBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
+    runningDot: { color: "#E11D48", fontSize: 10 },
+    runningText: { fontSize: 13, fontWeight: "600", color: "#E11D48" },
     statusBadge: {
       paddingHorizontal: 8,
       paddingVertical: 4,
