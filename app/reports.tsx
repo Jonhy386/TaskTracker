@@ -4,7 +4,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatDuration } from '../lib/format';
+import { formatDateDMY, formatDuration, formatTimeOnly } from '../lib/format';
 import { showAlert } from '../lib/alert';
 import { computeGaps, type Gap } from '../lib/gaps';
 import { formatMin } from '../lib/timeline';
@@ -136,6 +136,27 @@ export default function ReportsScreen() {
     ]);
   }
 
+  // Tap a row: open its entry for this day (or pick one if there are several).
+  async function openEntries(item: TaskTimeForDay) {
+    const from = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
+    const sessions = (await listSessionsOverlapping(db, from.toISOString(), addDays(from, 1).toISOString())).filter(
+      (s) =>
+        s.end_time &&
+        toDateString(new Date(s.start_time)) === dayString &&
+        (item.task_id ? s.task_id === item.task_id : !s.task_id && s.project_id === item.project_id)
+    );
+    const open = (id: string) => router.push({ pathname: '/edit-session', params: { sessionId: id } });
+    if (sessions.length === 1) return open(sessions[0].id);
+    if (sessions.length === 0) return;
+    showAlert(item.title, 'Which entry?', [
+      ...sessions.map((s) => ({
+        text: `${formatTimeOnly(s.start_time)}–${formatTimeOnly(s.end_time!)} · ${formatDuration(s.duration_seconds ?? 0)}`,
+        onPress: () => open(s.id),
+      })),
+      { text: 'Cancel', style: 'cancel' as const },
+    ]);
+  }
+
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const totalSeconds = tasks.reduce((sum, t) => sum + t.total_seconds, 0);
   const weekTotalSeconds = Object.values(weekTotals).reduce((sum, s) => sum + s, 0);
@@ -230,7 +251,7 @@ export default function ReportsScreen() {
               return (
                 <Pressable
                   style={styles.row}
-                  onPress={isUncategorized ? () => router.push('/log-time') : undefined}
+                  onPress={() => openEntries(item)}
                 >
                   <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
                   <View style={styles.taskInfo}>
