@@ -42,8 +42,16 @@ const extraHead = [
   '<meta name="mobile-web-app-capable" content="yes">',
   '<meta name="apple-mobile-web-app-capable" content="yes">',
   '<meta name="apple-mobile-web-app-status-bar-style" content="default">',
+  '<link rel="icon" type="image/png" sizes="192x192" href="/icon-192-v2.png">',
   '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon-v2.png">',
 ].join('\n    ');
+
+// Versioned favicon so installed desktop windows (Edge --app) and browser
+// tabs drop their cached old icon. Replaces Expo's default /favicon.ico link.
+if (html.includes('<link rel="icon" href="/favicon.ico" />')) {
+  html = html.replace('<link rel="icon" href="/favicon.ico" />', '<link rel="icon" href="/favicon-v2.ico" sizes="any" />');
+  changed = true;
+}
 
 if (!html.includes('rel="manifest"')) {
   html = html.replace('</head>', `    ${extraHead}\n  </head>`);

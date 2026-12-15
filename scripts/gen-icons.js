@@ -49,6 +49,7 @@ async function main() {
   await render(withBg, 192, 'web-static', 'icon-192-v2.png');
   await render(withBg, 512, 'web-static', 'icon-512-v2.png');
   await render(withBgSafe, 512, 'web-static', 'icon-maskable-512-v2.png');
+  // web-static/favicon-v2.ico comes from: node scripts/gen-ico.js web-static/favicon-v2.ico
 }
 
 main();
