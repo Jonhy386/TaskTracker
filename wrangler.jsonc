@@ -3,6 +3,10 @@
   "name": "tasktracker-pwa",
   "main": "worker/index.js",
   "compatibility_date": "2026-11-18",
+  "kv_namespaces": [
+    // OAuth tokens for the Claude connector (mcp/remote.mjs)
+    { "binding": "OAUTH_KV", "id": "3939f4a2d92549bf9e6014b1fd273274" }
+  ],
   "observability": {
     "enabled": true
   },

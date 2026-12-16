@@ -1,10 +1,23 @@
-// Serves the PWA, plus one read-only JSON route for the iPhone widget:
-// GET /api/now -> running timer and next item (see supabase/migrations/2026-12-widget-now.sql).
-export default {
+// Serves the PWA, plus:
+// GET /api/now -> running timer and next item for the iPhone widget (see supabase/migrations/2026-12-widget-now.sql).
+// /mcp         -> the TaskTracker connector for Claude on the phone, behind OAuth (see mcp/remote.mjs).
+import { withConnector } from '../mcp/remote.mjs';
+
+const app = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/now') return widgetNow(request, env);
     return env.ASSETS.fetch(request);
+  },
+};
+
+// One provider per origin, so the same code works on workers.dev and in local dev.
+const providers = new Map();
+export default {
+  fetch(request, env, ctx) {
+    const origin = new URL(request.url).origin;
+    if (!providers.has(origin)) providers.set(origin, withConnector(app, origin));
+    return providers.get(origin).fetch(request, env, ctx);
   },
 };
 
