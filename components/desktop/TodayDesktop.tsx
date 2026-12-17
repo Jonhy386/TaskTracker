@@ -1,6 +1,6 @@
 // Today on desktop: the day as one working list (timer, meetings, planned,
 // due, overdue) with inline Done / ▶ on every row, and the selected task or
-// recent ideas on the right. Same data as the phone Today screen.
+// a short hint on the right. Same data as the phone Today screen.
 import { Picker } from '@react-native-picker/picker';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -14,7 +14,6 @@ import {
   createTask,
   getRunningSession,
   getTotalsForDateRange,
-  listIdeas,
   listPausedSessions,
   listProjects,
   listTasks,
@@ -27,7 +26,7 @@ import {
 import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { completeTask, dueOf } from '../../lib/taskActions';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
-import type { Idea, Project, Task, TimeSession } from '../../lib/types';
+import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
@@ -54,7 +53,6 @@ export function TodayDesktop() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [running, setRunning] = useState<TimeSession | null>(null);
-  const [ideas, setIdeas] = useState<Idea[]>([]);
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
@@ -71,11 +69,10 @@ export function TodayDesktop() {
     const now = new Date();
     const today = toDateKey(now);
     const monday = toDateKey(startOfWeek(now));
-    const [all, projectRows, run, ideaRows, dayTotals, weekTotals, pausedRows] = await Promise.all([
+    const [all, projectRows, run, dayTotals, weekTotals, pausedRows] = await Promise.all([
       listTasks(db),
       listProjects(db),
       getRunningSession(db),
-      listIdeas(db),
       getTotalsForDateRange(db, today, today),
       getTotalsForDateRange(db, monday, today),
       listPausedSessions(db),
@@ -84,7 +81,6 @@ export function TodayDesktop() {
     setTasks(all);
     setProjects(projectRows);
     setRunning(run);
-    setIdeas(ideaRows.slice(0, 6));
     setTodaySeconds(dayTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setWeekSeconds(weekTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setNewProject((p) => p || projectRows.find((x) => !x.is_closed && x.kind === 'work')?.id || projectRows[0]?.id || '');
@@ -373,46 +369,7 @@ export function TodayDesktop() {
           </>
         ) : (
           <ScrollView contentContainerStyle={s.sideContent}>
-            <View style={s.sideHeader}>
-              <Text style={s.sideTitle}>Recent ideas</Text>
-              <Pressable onPress={() => router.navigate('/ideas')}>
-                <Text style={s.link}>See all ›</Text>
-              </Pressable>
-            </View>
-            {ideas.length === 0 ? (
-              <Text style={s.muted}>No ideas saved yet. Press Q to capture one.</Text>
-            ) : (
-              ideas.map((idea) => {
-                const p = idea.project_id ? projectById.get(idea.project_id) : null;
-                return (
-                  <View key={idea.id} style={[s.idea, { borderLeftColor: p?.color ?? c.border }]}>
-                    <Text style={s.ideaTitle}>{idea.title}</Text>
-                    <Text style={s.muted} numberOfLines={3}>
-                      {idea.body}
-                    </Text>
-                    <View style={s.ideaFooter}>
-                      <Text style={s.mutedSm}>{p?.name ?? 'No project'}</Text>
-                      <Pressable
-                        onPress={() =>
-                          router.push({
-                            pathname: '/new-task',
-                            params: {
-                              prefillTitle: encodeURIComponent(idea.title),
-                              prefillDescription: encodeURIComponent(idea.body),
-                              prefillProjectId: idea.project_id ?? '',
-                              ideaId: idea.id,
-                            },
-                          })
-                        }
-                      >
-                        <Text style={s.link}>Make it a task ›</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                );
-              })
-            )}
-            <Text style={[s.mutedSm, { marginTop: 16 }]}>Click a task to see it here · ✓ done · ▶ timer</Text>
+            <Text style={s.mutedSm}>Click a task to see it here · ✓ done · ▶ timer</Text>
           </ScrollView>
         )}
       </View>
