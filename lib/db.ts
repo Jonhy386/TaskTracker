@@ -10,7 +10,7 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 15;
+  const DATABASE_VERSION = 16;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -219,6 +219,21 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
     // Project aliases: other names a project can be found by.
     await db.execAsync(`ALTER TABLE projects ADD COLUMN aliases TEXT;`);
     currentVersion = 15;
+  }
+
+  if (currentVersion === 15) {
+    // Checklists, waiting-on, meeting minutes/preparation follow-ups.
+    await db.execAsync(`
+      ALTER TABLE tasks ADD COLUMN checklist TEXT;
+      ALTER TABLE tasks ADD COLUMN waiting_on TEXT;
+      ALTER TABLE tasks ADD COLUMN waiting_until TEXT;
+      ALTER TABLE tasks ADD COLUMN needs_minutes INTEGER;
+      ALTER TABLE tasks ADD COLUMN prep_hours REAL;
+      ALTER TABLE tasks ADD COLUMN linked_meeting_id TEXT;
+      ALTER TABLE tasks ADD COLUMN link_kind TEXT;
+      ALTER TABLE projects ADD COLUMN needs_minutes INTEGER NOT NULL DEFAULT 0;
+    `);
+    currentVersion = 16;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

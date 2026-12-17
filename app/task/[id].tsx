@@ -45,6 +45,9 @@ import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
 import { getCachedWorkSettings } from '../../lib/workSettings';
+import { Checklist } from '../../components/Checklist';
+import { dueDateAllowed } from '../../lib/meetings';
+import { minutesHours, syncMeetingLinks, wantsMinutes } from '../../lib/meetingLinks';
 import { isWorkDay, fromDateKey } from '../../lib/workCalendar';
 
 export default function TaskDetailScreen() {
@@ -84,6 +87,14 @@ export function TaskDetail({
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
+  const [waitingOn, setWaitingOn] = useState('');
+  const [waitingUntil, setWaitingUntil] = useState<Date | null>(null);
+  const [showWaitPicker, setShowWaitPicker] = useState(false);
+  const [minutesChoice, setMinutesChoice] = useState<'default' | 'yes' | 'no'>('default');
+  const [prepHours, setPrepHours] = useState('');
+  // Meeting follow-ups (minutes / prep) of this meeting, or the meeting this task follows.
+  const [followUps, setFollowUps] = useState<Task[]>([]);
+  const [parentMeeting, setParentMeeting] = useState<Task | null>(null);
 
   const reload = useCallback(async () => {
     const [taskRow, projectRows, sessionRows, runningSession] = await Promise.all([
@@ -103,6 +114,17 @@ export function TaskDetail({
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
       setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
       setMeeting(draftFromTask(taskRow));
+      setWaitingOn(taskRow.waiting_on ?? '');
+      setWaitingUntil(taskRow.waiting_until ? parseDateString(taskRow.waiting_until) : null);
+      setMinutesChoice(taskRow.needs_minutes == null ? 'default' : taskRow.needs_minutes ? 'yes' : 'no');
+      setPrepHours(taskRow.prep_hours ? String(taskRow.prep_hours) : '');
+      setFollowUps(
+        await db.getAllAsync<Task>(
+          "SELECT * FROM tasks WHERE linked_meeting_id = ? AND status != 'cancelled' ORDER BY link_kind DESC",
+          taskRow.id
+        )
+      );
+      setParentMeeting(taskRow.linked_meeting_id ? await getTask(db, taskRow.linked_meeting_id) : null);
     }
   }, [db, id]);
 
@@ -186,6 +208,13 @@ export function TaskDetail({
       showAlert('Invalid estimate', 'Enter hours as a number, e.g. 1.5');
       return;
     }
+    const isMtg = meeting.type === 'meeting';
+    const prep = isMtg && prepHours.trim() ? parseHours(prepHours) : null;
+    if (prep === undefined) {
+      showAlert('Invalid preparation', 'Enter preparation hours as a number, e.g. 1 or 0.5');
+      return;
+    }
+    const waiting = !isMtg && waitingOn.trim() ? waitingOn.trim() : null;
     await updateTask(db, task!.id, {
       ...meetingResult.fields,
       estimate_hours: estimateHours,
@@ -193,7 +222,13 @@ export function TaskDetail({
       description: description.trim() || null,
       project_id: projectId,
       due_date: dueDate ? toDateString(dueDate) : null,
+      waiting_on: waiting,
+      waiting_until: waiting && waitingUntil ? toDateString(waitingUntil) : null,
+      needs_minutes: isMtg && minutesChoice !== 'default' ? (minutesChoice === 'yes' ? 1 : 0) : null,
+      prep_hours: prep && prep > 0 ? prep : null,
     });
+    const saved = await getTask(db, task!.id);
+    if (saved) await syncMeetingLinks(db, saved, projects.find((p) => p.id === saved.project_id));
     setEditing(false);
     refresh();
   }
@@ -270,9 +305,81 @@ export function TaskDetail({
                 placeholderTextColor={c.textMuted}
                 keyboardType="decimal-pad"
               />
+
+              <Text style={styles.label}>Waiting on (someone else)</Text>
+              <TextInput
+                style={styles.input}
+                value={waitingOn}
+                onChangeText={setWaitingOn}
+                placeholder="e.g. Client: email configuration"
+                placeholderTextColor={c.textMuted}
+              />
+              {!!waitingOn.trim() && (
+                <>
+                  <Text style={styles.label}>Should arrive by</Text>
+                  <View style={styles.dueDateRow}>
+                    <Pressable style={styles.dateButton} onPress={() => setShowWaitPicker(true)}>
+                      <Text style={{ color: c.text }}>
+                        {waitingUntil ? formatDateDMY(toDateString(waitingUntil)) : 'Pick a date'}
+                      </Text>
+                    </Pressable>
+                    {waitingUntil && (
+                      <Pressable onPress={() => setWaitingUntil(null)} hitSlop={8}>
+                        <Text style={styles.clearText}>Clear</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                  {showWaitPicker && (
+                    <DateTimePicker
+                      value={waitingUntil ?? new Date()}
+                      mode="date"
+                      display={Platform.OS === 'ios' ? 'inline' : 'default'}
+                      onChange={(_e, selected) => {
+                        setShowWaitPicker(Platform.OS === 'ios');
+                        if (selected) setWaitingUntil(selected);
+                      }}
+                    />
+                  )}
+                </>
+              )}
             </>
           )}
 
+          {meeting.type === 'meeting' && (
+            <>
+              <Text style={styles.label}>Minutes afterwards</Text>
+              <View style={styles.pinRow}>
+                {([
+                  ['default', `Project default (${projects.find((p) => p.id === projectId)?.needs_minutes ? 'yes' : 'no'})`],
+                  ['yes', 'Yes'],
+                  ['no', 'No'],
+                ] as const).map(([value, label]) => (
+                  <Pressable
+                    key={value}
+                    onPress={() => setMinutesChoice(value)}
+                    style={[styles.pinChip, minutesChoice === value && styles.pinChipOn]}
+                  >
+                    <Text style={[styles.pinText, minutesChoice === value && styles.pinTextOn]}>{label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text style={styles.label}>Preparation (hours, empty = none)</Text>
+              <TextInput
+                style={styles.input}
+                value={prepHours}
+                onChangeText={setPrepHours}
+                placeholder="e.g. 1"
+                placeholderTextColor={c.textMuted}
+                keyboardType="decimal-pad"
+              />
+            </>
+          )}
+
+          {(dueDateAllowed(
+            { task_type: meeting.type, repeat_days: meeting.repeat.length ? meeting.repeat.join(',') : null, linked_meeting_id: task.linked_meeting_id },
+            projects.find((p) => p.id === projectId)?.kind
+          ) || !!dueDate) && (
+          <>
           <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : meeting.repeat.length ? 'First due date' : 'Due date'}</Text>
           <View style={styles.dueDateRow}>
             <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
@@ -297,6 +404,8 @@ export function TaskDetail({
               }}
             />
           )}
+          </>
+          )}
 
           <Pressable style={styles.saveButton} onPress={handleSaveEdits}>
             <Text style={styles.saveButtonText}>Save Changes</Text>
@@ -306,6 +415,43 @@ export function TaskDetail({
         <>
           <Text style={styles.title}>{task.title}</Text>
           {task.description ? <Text style={styles.description}>{task.description}</Text> : null}
+
+          {parentMeeting && (
+            <Pressable onPress={() => router.push(`/task/${parentMeeting.id}`)} hitSlop={6}>
+              <Text style={[styles.metaText, { color: c.link }]}>
+                {task.link_kind === 'prep' ? 'Preparation for' : 'Minutes for'} 🗓 {parentMeeting.title} ›
+              </Text>
+            </Pressable>
+          )}
+
+          {!!task.waiting_on && task.status !== 'done' && task.status !== 'cancelled' && (() => {
+            const today = toDateKey(new Date());
+            const late = !!task.waiting_until && task.waiting_until < today;
+            return (
+              <View style={[styles.waitBox, late && { borderColor: c.danger }]}>
+                <Text style={[styles.meetingTitle, late && { color: c.danger }]}>
+                  ⏳ Waiting on {task.waiting_on}
+                </Text>
+                <Text style={styles.metaText}>
+                  {task.waiting_until
+                    ? late
+                      ? `Should have arrived ${formatDueDate(task.waiting_until)}: time to chase`
+                      : `Expected by ${formatDueDate(task.waiting_until)}`
+                    : 'No date set'}
+                </Text>
+                <Pressable
+                  style={[styles.pinChip, { alignSelf: 'flex-start', marginTop: 8 }]}
+                  onPress={async () => {
+                    hapticSuccess();
+                    await updateTask(db, task.id, { waiting_on: null, waiting_until: null });
+                    refresh();
+                  }}
+                >
+                  <Text style={styles.pinText}>✓ It arrived</Text>
+                </Pressable>
+              </View>
+            );
+          })()}
 
           <View style={styles.metaRow}>
             <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
@@ -334,6 +480,20 @@ export function TaskDetail({
                   </View>
                 ) : null;
               })()}
+              <Text style={[styles.metaText, { marginTop: 8 }]}>
+                Minutes after: {wantsMinutes(task, project) ? `yes (${formatHours(minutesHours(task))})` : 'no'}
+                {task.needs_minutes == null ? ' · project default' : ''}
+                {' · '}Preparation: {task.prep_hours ? formatHours(task.prep_hours) : 'none'}
+              </Text>
+              {followUps.map((f) => (
+                <Pressable key={f.id} onPress={() => router.push(`/task/${f.id}`)} hitSlop={4}>
+                  <Text style={[styles.metaText, { color: c.link }]}>
+                    {f.status === 'done' ? '✓ ' : '→ '}
+                    {f.title}
+                    {f.due_date && !f.repeat_days ? ` · due ${formatDateDMY(f.due_date).slice(0, 5)}` : ''} ›
+                  </Text>
+                </Pressable>
+              ))}
             </View>
           ) : isRepeatingTask(task) ? (
             <View style={styles.meetingBox}>
@@ -377,6 +537,8 @@ export function TaskDetail({
               </View>
             );
           })()}
+
+          {!isMeeting(task) && <Checklist task={task} onChange={refresh} />}
 
           <View style={styles.timerBox}>
             {isRunning && running ? (
@@ -473,6 +635,7 @@ function parseDateString(s: string): Date {
 
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
+    waitBox: { backgroundColor: c.surface, borderRadius: 10, padding: 12, marginTop: 12, borderWidth: 1, borderColor: c.border },
     meetingBox: { backgroundColor: c.surface, borderRadius: 10, padding: 12, marginTop: 8, gap: 2 },
     meetingTitle: { fontSize: 15, fontWeight: '700', color: c.text },
     pinRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' },

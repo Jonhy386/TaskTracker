@@ -1,4 +1,5 @@
 import { useSQLiteContext } from "expo-sqlite";
+import { reconcileMeetingLinks } from "../lib/meetingLinks";
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useCallback, useMemo, useState } from "react";
 import { useFocusEffect } from "expo-router";
@@ -176,6 +177,12 @@ export default function SettingsScreen() {
           ? "low"
           : "high";
     await updateProject(db, project.id, { priority: next });
+    reload();
+  }
+
+  async function toggleMinutes(project: Project) {
+    await updateProject(db, project.id, { needs_minutes: project.needs_minutes ? 0 : 1 });
+    await reconcileMeetingLinks(db);
     reload();
   }
 
@@ -638,6 +645,15 @@ export default function SettingsScreen() {
                         </Text>
                       </Pressable>
                     )}
+                    <Pressable
+                      onPress={() => toggleMinutes(p)}
+                      hitSlop={8}
+                      style={[styles.kindBadge, !!p.needs_minutes && styles.kindBadgeWork]}
+                    >
+                      <Text style={[styles.kindText, !!p.needs_minutes && styles.kindTextWork]}>
+                        {p.needs_minutes ? "📝 Minutes" : "No minutes"}
+                      </Text>
+                    </Pressable>
                     <Pressable onPress={() => startEditing(p)} hitSlop={8}>
                       <Text style={styles.editText}>Edit</Text>
                     </Pressable>

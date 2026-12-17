@@ -77,6 +77,33 @@ export function registerTools(server, { rest, userId }) {
     }
   };
 
+  // Checklists are stored as JSON text: [{"text": "...", "done": false}].
+  const parseChecklist = (raw) => {
+    try {
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list.filter((i) => i && String(i.text ?? '').trim()).map((i) => ({ text: String(i.text), done: !!i.done })) : [];
+    } catch {
+      return [];
+    }
+  };
+  const toChecklist = (items) => {
+    const list = items.map((i) => (typeof i === 'string' ? { text: i, done: false } : { text: i.text, done: !!i.done })).filter((i) => i.text.trim());
+    return list.length ? JSON.stringify(list.map((i) => ({ text: i.text.trim(), done: i.done }))) : null;
+  };
+  const checklistSchema = z
+    .array(z.union([z.string(), z.object({ text: z.string(), done: z.boolean().optional() })]))
+    .nullable()
+    .optional()
+    .describe('Checklist items inside the task (strings, or {text, done}). Replaces the whole list; [] or null clears it.');
+  const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
+
+  // Personal projects take no due date, except meetings, repeating tasks and meeting follow-ups.
+  const checkDueDate = (project, t) => {
+    if (t.due_date && project.kind === 'personal' && t.task_type !== 'meeting' && !t.repeat_days && !t.linked_meeting_id) {
+      throw new Error(`"${project.name}" is a personal project: personal tasks don't get due dates (only meetings and repeating tasks do). Leave due_date out.`);
+    }
+  };
+
   const readOnly = { readOnlyHint: true, destructiveHint: false };
   const write = { readOnlyHint: false, destructiveHint: false };
 
@@ -169,7 +196,7 @@ export function registerTools(server, { rest, userId }) {
       else if (!include_finished) q += `&status=in.(not_started,in_progress)`;
       const [tasks, projects] = await Promise.all([rest('GET', q), listProjects()]);
       const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
-      return tasks.map(({ user_id, ...t }) => ({ ...t, project: names[t.project_id] ?? null }));
+      return tasks.map((t) => showTask(t, names));
     })
   );
 
@@ -190,15 +217,22 @@ export function registerTools(server, { rest, userId }) {
         repeat_days: z.string().regex(/^[1-7](,[1-7])*$/).nullable().optional().describe("Weekly repeat on ISO weekdays, e.g. '5' = every Friday, starting at due_date (meetings and tasks); null = one-off"),
         start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Tasks: optional "not before" date (YYYY-MM-DD); the planner won\'t schedule it earlier'),
         lead_days: z.number().int().min(0).max(6).nullable().optional().describe('Repeating tasks: can be planned from N days before each due weekday; null = any day that week'),
+        checklist: checklistSchema,
+        waiting_on: z.string().nullable().optional().describe('Tasks: blocked on someone else (who / what, e.g. "Client: email configuration"). Not planned while set.'),
+        waiting_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Tasks: date it should arrive by; after it, the app flags it to chase'),
+        needs_minutes: z.boolean().nullable().optional().describe("Meetings: a 'Send minutes' follow-up after it (null = project default)"),
+        prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: hours of preparation needed beforehand (null/0 = none); the app creates a linked "Prepare" task'),
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
       }
       const p = await resolveProject(project);
+      checkDueDate(p, { due_date, task_type, repeat_days });
+      const isMtg = task_type === 'meeting';
       const now = nowIso();
       const [row] = await rest('POST', 'tasks', {
         id: uuid(),
@@ -218,16 +252,21 @@ export function registerTools(server, { rest, userId }) {
         repeat_days: repeat_days ?? null,
         start_date: task_type === 'meeting' || repeat_days ? null : start_date ?? null,
         lead_days: task_type === 'meeting' || !repeat_days ? null : lead_days ?? null,
+        checklist: checklist ? toChecklist(checklist) : null,
+        waiting_on: isMtg ? null : waiting_on || null,
+        waiting_until: isMtg || !waiting_on ? null : waiting_until ?? null,
+        needs_minutes: isMtg ? needs_minutes ?? null : null,
+        prep_hours: isMtg && prep_hours ? prep_hours : null,
         created_by: 'claude',
       });
-      return row;
+      return showTask(row);
     })
   );
 
   server.registerTool(
     'update_task',
     {
-      description: 'Update a task: title, description, status, due date, estimate, week pin or project. Tasks cannot be deleted; use status "cancelled" instead.',
+      description: 'Update a task: title, description, status, due date, estimate, week pin, project, checklist (whole list), waiting-on, or meeting minutes/preparation. Tasks cannot be deleted; use status "cancelled" instead. To tick or add single checklist items use edit_checklist.',
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -244,15 +283,25 @@ export function registerTools(server, { rest, userId }) {
         lead_days: z.number().int().min(0).max(6).nullable().optional().describe('Repeating tasks: can be planned from N days before each due weekday; null = any day that week'),
         done_dates: z.string().nullable().optional().describe("Repeating tasks: occurrence dates done, 'YYYY-MM-DD,YYYY-MM-DD'"),
         pinned_week: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Monday (YYYY-MM-DD) of the week this task must be planned in, or null to unpin'),
+        checklist: checklistSchema,
+        waiting_on: z.string().nullable().optional().describe('Blocked on someone else (who / what); null = it arrived'),
+        waiting_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Date it should arrive by'),
+        needs_minutes: z.boolean().nullable().optional().describe("Meetings: 'Send minutes' follow-up (null = project default)"),
+        prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
       },
       annotations: write,
     },
-    safe(async ({ task_id, project, ...changes }) => {
-      await getOne('tasks', task_id);
+    safe(async ({ task_id, project, checklist, ...changes }) => {
+      const current = await getOne('tasks', task_id);
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
-      if (project) patch.project_id = (await resolveProject(project)).id;
+      if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
+      if (patch.prep_hours === 0) patch.prep_hours = null;
+      if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
+      const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
+      if (project) patch.project_id = target.id;
+      if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
       const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
-      return row;
+      return showTask(row);
     })
   );
 
@@ -294,6 +343,70 @@ export function registerTools(server, { rest, userId }) {
         created_by: 'claude',
       });
       return row;
+    })
+  );
+
+  server.registerTool(
+    'update_idea',
+    {
+      description: "Edit an idea: its title, body, or project (null = no project). Ideas can't be deleted from here; João deletes them in the app.",
+      inputSchema: {
+        idea_id: z.string(),
+        title: z.string().min(1).optional(),
+        body: z.string().optional(),
+        project: z.string().nullable().optional().describe('Project id, name, alias or workspace folder; null removes the project'),
+      },
+      annotations: write,
+    },
+    safe(async ({ idea_id, title, body, project }) => {
+      await getOne('ideas', idea_id);
+      const patch = {};
+      if (title !== undefined) patch.title = title;
+      if (body !== undefined) patch.body = body;
+      if (project !== undefined) patch.project_id = project === null ? null : (await resolveProject(project)).id;
+      if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body or project.');
+      const [row] = await rest('PATCH', `ideas?id=eq.${enc(idea_id)}&user_id=eq.${await userId()}`, patch);
+      return row;
+    })
+  );
+
+  server.registerTool(
+    'edit_checklist',
+    {
+      description:
+        "Change a task's checklist item by item: add new items, tick (check) or untick items, or remove them. Items are matched by their 1-based position or by text (case-insensitive, start of the text is enough). Returns the updated list.",
+      inputSchema: {
+        task_id: z.string(),
+        add: z.array(z.string()).optional().describe('New items, added at the end'),
+        check: z.array(z.union([z.number().int().positive(), z.string()])).optional().describe('Items to tick'),
+        uncheck: z.array(z.union([z.number().int().positive(), z.string()])).optional().describe('Items to untick'),
+        remove: z.array(z.union([z.number().int().positive(), z.string()])).optional().describe('Items to remove'),
+      },
+      annotations: write,
+    },
+    safe(async ({ task_id, add, check, uncheck, remove }) => {
+      const task = await getOne('tasks', task_id);
+      let items = parseChecklist(task.checklist);
+      const find = (ref) => {
+        if (typeof ref === 'number') {
+          if (ref < 1 || ref > items.length) throw new Error(`No checklist item #${ref} (the list has ${items.length}).`);
+          return ref - 1;
+        }
+        const r = ref.trim().toLowerCase();
+        let i = items.findIndex((x) => x.text.toLowerCase() === r);
+        if (i < 0) i = items.findIndex((x) => x.text.toLowerCase().startsWith(r));
+        if (i < 0) throw new Error(`No checklist item matches "${ref}". Items: ${items.map((x, n) => `${n + 1}. ${x.text}`).join('; ') || '(none)'}`);
+        return i;
+      };
+      for (const ref of check ?? []) items[find(ref)].done = true;
+      for (const ref of uncheck ?? []) items[find(ref)].done = false;
+      if (remove?.length) {
+        const drop = new Set(remove.map(find));
+        items = items.filter((_, i) => !drop.has(i));
+      }
+      for (const text of add ?? []) if (text.trim()) items.push({ text: text.trim(), done: false });
+      await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { checklist: toChecklist(items), updated_at: nowIso() });
+      return { task: task.title, checklist: items.map((x, n) => ({ n: n + 1, ...x })) };
     })
   );
 

@@ -112,6 +112,10 @@ export function TodayDesktop() {
     })
     .sort((a, b) => (dueOf(a) ?? '').localeCompare(dueOf(b) ?? ''));
   const plannedHours = (planned ?? []).reduce((x, i) => x + i.hours, 0);
+  // Waiting on someone else and the date has come: chase them.
+  const chase = open
+    .filter((t) => !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
+    .sort((a, b) => (a.waiting_until ?? '').localeCompare(b.waiting_until ?? ''));
 
   // Start-a-timer search: planned today first, then in progress, then work.
   const q = pick.trim().toLowerCase();
@@ -327,6 +331,12 @@ export function TodayDesktop() {
         {dueToday.length > 0 && (
           <Section s={s} title="Also due today" count={dueToday.length}>
             {dueToday.map((t) => row(t))}
+          </Section>
+        )}
+
+        {chase.length > 0 && (
+          <Section s={s} title="⏳ Time to chase" count={chase.length} danger>
+            {chase.map((t) => row(t))}
           </Section>
         )}
 

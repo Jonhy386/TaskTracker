@@ -15,7 +15,16 @@ export interface Project {
   priority: ProjectPriority;
   /** Other names, comma-separated (e.g. "Aquinos"). */
   aliases: string | null;
+  /** Default for this project's meetings: a "Send minutes" follow-up after each one. */
+  needs_minutes?: number | null;
 }
+
+export interface ChecklistItem {
+  text: string;
+  done: boolean;
+}
+
+export type LinkKind = 'minutes' | 'prep';
 
 export interface Task {
   id: string;
@@ -43,6 +52,18 @@ export interface Task {
   /** Repeating tasks: occurrence dates already done, comma-separated. */
   done_dates: string | null;
   created_by: string | null;
+  /** JSON ChecklistItem[] (see lib/checklist.ts). */
+  checklist?: string | null;
+  /** Waiting on someone else: who, and the date it should arrive by. */
+  waiting_on?: string | null;
+  waiting_until?: string | null;
+  /** Meetings: 1/0 = minutes after or not; null = project default. */
+  needs_minutes?: number | null;
+  /** Meetings: preparation hours; null/0 = none. */
+  prep_hours?: number | null;
+  /** Follow-up tasks: the meeting they belong to, and which kind. */
+  linked_meeting_id?: string | null;
+  link_kind?: LinkKind | null;
 }
 
 export interface TimeSession {

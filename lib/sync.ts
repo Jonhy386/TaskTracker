@@ -1,4 +1,5 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { reconcileMeetingLinks } from './meetingLinks';
 import { notifyRemoteChange } from './remoteChanges';
 import { supabase } from './supabase';
 import { SYNCED_TABLES, type OutboxEntry, type SyncTable } from './syncOutbox';
@@ -17,7 +18,9 @@ export async function runSync(db: SQLiteDatabase, userId: string): Promise<void>
     await importLocalDataIfCloudEmpty(db, userId);
     await pushOutbox(db, userId);
     const changed = await pullFromCloud(db, userId);
-    if (changed) notifyRemoteChange();
+    // Meeting follow-ups (minutes / preparation) for meetings made anywhere.
+    const linked = await reconcileMeetingLinks(db);
+    if (changed || linked) notifyRemoteChange();
   } catch (err) {
     console.warn('[sync] run failed', err);
   } finally {
@@ -153,6 +156,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         kind: row.kind ?? 'work',
         priority: row.priority ?? 'medium',
         aliases: row.aliases ?? null,
+        needs_minutes: !!row.needs_minutes,
       };
     case 'tasks':
       return {
@@ -175,6 +179,13 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         start_date: row.start_date ?? null,
         lead_days: row.lead_days ?? null,
         done_dates: row.done_dates ?? null,
+        checklist: row.checklist ?? null,
+        waiting_on: row.waiting_on ?? null,
+        waiting_until: row.waiting_until ?? null,
+        needs_minutes: row.needs_minutes == null ? null : !!row.needs_minutes,
+        prep_hours: row.prep_hours ?? null,
+        linked_meeting_id: row.linked_meeting_id ?? null,
+        link_kind: row.link_kind ?? null,
       };
     case 'ideas':
       return {
@@ -205,21 +216,23 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
   switch (table) {
     case 'projects':
       await db.runAsync(
-        'INSERT OR REPLACE INTO projects (id, name, color, is_closed, kind, priority, aliases) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO projects (id, name, color, is_closed, kind, priority, aliases, needs_minutes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         row.id,
         row.name,
         row.color,
         row.is_closed ? 1 : 0,
         row.kind ?? 'work',
         row.priority ?? 'medium',
-        row.aliases ?? null
+        row.aliases ?? null,
+        row.needs_minutes ? 1 : 0
       );
       return;
     case 'tasks':
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
-          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week, task_type, start_time, end_time, repeat_days, start_date, lead_days, done_dates)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week, task_type, start_time, end_time, repeat_days, start_date, lead_days, done_dates,
+           checklist, waiting_on, waiting_until, needs_minutes, prep_hours, linked_meeting_id, link_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -238,7 +251,14 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.repeat_days ?? null,
         row.start_date ?? null,
         row.lead_days ?? null,
-        row.done_dates ?? null
+        row.done_dates ?? null,
+        row.checklist ?? null,
+        row.waiting_on ?? null,
+        row.waiting_until ?? null,
+        row.needs_minutes == null ? null : row.needs_minutes ? 1 : 0,
+        row.prep_hours == null ? null : Number(row.prep_hours),
+        row.linked_meeting_id ?? null,
+        row.link_kind ?? null
       );
       return;
     case 'ideas':

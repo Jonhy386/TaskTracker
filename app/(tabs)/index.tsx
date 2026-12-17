@@ -60,6 +60,7 @@ function TodayMobile() {
   const [plannedHours, setPlannedHours] = useState<Map<string, number>>(new Map());
   const [hasPlan, setHasPlan] = useState(true);
   const [doneCount, setDoneCount] = useState(0);
+  const [chase, setChase] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
@@ -109,7 +110,13 @@ function TodayMobile() {
     );
     setPlannedHours(hours);
     setDoneCount(planned.filter(isFinished).length);
-    setUpNext([...planned.filter((t) => !isFinished(t)), ...due]);
+    // Blocked on someone else: not "up next"; once its date comes, it's to chase.
+    setUpNext([...planned.filter((t) => !isFinished(t)), ...due].filter((t) => !t.waiting_on));
+    setChase(
+      allTasks
+        .filter((t) => !isFinished(t) && !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
+        .sort((a, b) => (a.waiting_until ?? '').localeCompare(b.waiting_until ?? ''))
+    );
   }, [db, session]);
 
   useRemoteRefresh(reload);
@@ -272,6 +279,23 @@ function TodayMobile() {
           </View>
         )}
 
+        {chase.length > 0 && (
+          <View style={styles.chaseCard}>
+            <Text style={styles.chaseTitle}>⏳ Time to chase</Text>
+            {chase.map((t) => (
+              <Pressable key={t.id} style={styles.chaseRow} onPress={() => router.push(`/task/${t.id}`)}>
+                <Text style={styles.rowTitle} numberOfLines={1}>
+                  {t.waiting_on}
+                </Text>
+                <Text style={styles.rowMeta} numberOfLines={1}>
+                  {t.title} · {projectById.get(t.project_id)?.name ?? ''}
+                  {t.waiting_until && t.waiting_until < toDateKey(new Date()) ? ' · late' : ' · due today'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
         <View style={styles.sectionTitleRow}>
           <Text style={styles.sectionTitle}>Up next</Text>
           <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
@@ -408,6 +432,9 @@ function createStyles(c: ThemeColors) {
       backgroundColor: c.surfaceAlt,
     },
     pickerChipText: { fontSize: 13, lineHeight: 18, color: c.text },
+    chaseCard: { backgroundColor: c.surface, borderRadius: 12, borderWidth: 1, borderColor: c.danger, padding: 12, gap: 8 },
+    chaseTitle: { fontSize: 13, fontWeight: '700', color: c.danger },
+    chaseRow: { paddingVertical: 2 },
     list: { backgroundColor: c.surface, borderRadius: 12, overflow: 'hidden' },
     row: {
       flexDirection: 'row',

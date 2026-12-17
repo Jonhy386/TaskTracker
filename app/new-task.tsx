@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, parseHours } from '../lib/format';
+import { dueDateAllowed } from '../lib/meetings';
 import { createTask, deleteIdea, listProjects } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
@@ -151,6 +152,11 @@ export default function NewTaskScreen() {
         </>
       )}
 
+      {dueDateAllowed(
+        { task_type: meeting.type, repeat_days: meeting.repeat.length ? meeting.repeat.join(',') : null },
+        projects.find((p) => p.id === projectId)?.kind
+      ) ? (
+      <>
       <Text style={styles.label}>{meeting.type === 'meeting' ? (meeting.repeat.length ? 'First date' : 'Date') : meeting.repeat.length ? 'First due date' : 'Due date'}</Text>
       <View style={styles.dueDateRow}>
         <Pressable style={styles.dateButton} onPress={() => setShowDatePicker(true)}>
@@ -174,6 +180,10 @@ export default function NewTaskScreen() {
             if (selected) setDueDate(selected);
           }}
         />
+      )}
+      </>
+      ) : (
+        <Text style={styles.hint}>Personal project: no due date.</Text>
       )}
 
       <Pressable
@@ -213,6 +223,7 @@ function createStyles(c: ThemeColors) {
     multiline: { minHeight: 80, textAlignVertical: 'top' },
     pickerWrap: { borderWidth: 1, borderColor: c.border, borderRadius: 8 },
     warning: { color: c.warning, fontSize: 13 },
+    hint: { fontSize: 13, color: c.textMuted, marginTop: 16 },
     dueDateRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
     dateButton: {
       borderWidth: 1,
