@@ -99,7 +99,7 @@ export function registerTools(server, { rest, userId }) {
   const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
 
   // Task categories: optional type of work (e.g. 'Configuration'). The categories are their own
-  // list (user_settings.categories, managed in the app's More > Categories or with add_category /
+  // list (user_settings.categories, managed in the app's Settings > Categories or with add_category /
   // rename_category / remove_category); a task holds the name of one of them.
   const categorySchema = z
     .string()

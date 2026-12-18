@@ -1,11 +1,11 @@
-// Categories: the list tasks pick their category from. Add, rename or remove
+// Settings > Categories: the list tasks pick their category from. Add, rename or remove
 // one here; renaming or removing also updates every task that uses it
 // (removed = those tasks become unclassified). Same as the connector's
 // add_category / rename_category / remove_category.
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { showAlert } from '../lib/alert';
 import {
   addCategory,
@@ -19,7 +19,7 @@ import {
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 
-export default function CategoriesScreen() {
+export function CategoryManager() {
   const db = useSQLiteContext();
   const router = useRouter();
   const c = useThemeColors();
@@ -89,7 +89,7 @@ export default function CategoriesScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <View>
       <Text style={styles.intro}>
         Tasks pick their category from this list. Renaming one renames it on all its tasks; renaming it to an existing
         name merges the two.
@@ -157,14 +157,12 @@ export default function CategoriesScreen() {
           <Text style={[styles.link, { marginTop: 16 }]}>🏷️ {unclassified} unclassified task(s) →</Text>
         </Pressable>
       )}
-    </ScrollView>
+    </View>
   );
 }
 
 function createStyles(c: ThemeColors) {
   return StyleSheet.create({
-    container: { flex: 1, backgroundColor: c.background },
-    content: { padding: 16, paddingBottom: 48, width: '100%', maxWidth: 720, alignSelf: 'center' },
     intro: { fontSize: 13, color: c.textSecondary, marginBottom: 8, lineHeight: 18 },
     row: {
       flexDirection: 'row',

@@ -22,27 +22,26 @@ type Route =
   | '/needs-review'
   | '/estimates'
   | '/classify'
-  | '/categories'
   | '/settings';
 
-// Same destinations as the phone's tab bar + More screen, flattened into one
-// list so every screen is one click away.
+// Same destinations as the phone: its bottom bar (Today, Plan week, Time,
+// Dashboard) first, then the More screen's items in the same order, flattened
+// into one list so every screen is one click away.
 const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
   { label: 'Today', icon: '🏠', route: '/', key: '1' },
-  { label: 'Dashboard', icon: '📈', route: '/dashboard', key: '2' },
-  { label: 'Tasks', icon: '✅', route: '/tasks', key: '3' },
-  { label: 'Ideas', icon: '💡', route: '/ideas', key: '4' },
+  { label: 'Plan my week', icon: '🗓️', route: '/plan-week', key: '2' },
+  { label: 'Time Report', icon: '📊', route: '/reports', key: '3' },
+  { label: 'Dashboard', icon: '📈', route: '/dashboard', key: '4' },
 ];
 const MORE: { label: string; icon: string; route: Route }[] = [
-  { label: 'Plan my week', icon: '🗓️', route: '/plan-week' },
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
+  { label: 'Tasks', icon: '✅', route: '/tasks' },
+  { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Time Report', icon: '📊', route: '/reports' },
   { label: 'Needs Review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
-  { label: 'Categories', icon: '🗂️', route: '/categories' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },
 ];
 

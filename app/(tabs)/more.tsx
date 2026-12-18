@@ -9,7 +9,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/friday-review' | '/project-plans' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/categories' | '/settings';
+  route: '/friday-review' | '/project-plans' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/settings';
 }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
@@ -19,7 +19,6 @@ const ITEMS: {
   { label: 'Needs Review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
-  { label: 'Categories', icon: '🗂️', route: '/categories' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },
 ];
 
