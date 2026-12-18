@@ -26,6 +26,7 @@ import {
 } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project } from '../../lib/types';
+import { ShowPersonalToggle } from '../../components/ShowPersonalToggle';
 
 type Mode = 'day' | 'week';
 // Day view: the day in time order (with gaps), or totals per task.
@@ -74,6 +75,9 @@ export default function ReportsScreen() {
   const [dayView, setDayView] = useState<DayView>('timeline');
   const [timeline, setTimeline] = useState<TimelineItem[]>([]);
   const [taskTitles, setTaskTitles] = useState<Map<string, string>>(new Map());
+  // Personal entries still fill the timeline (they're not gaps), but show only as
+  // "Personal time" unless asked for.
+  const [showPersonal, setShowPersonal] = useState(false);
   // Company time system: registered days, and the days still to register.
   const [registered, setRegistered] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<string[]>([]);
@@ -217,7 +221,8 @@ export default function ReportsScreen() {
       const s = item.session;
       const project = projectById.get(s.project_id);
       const personal = project?.kind === 'personal';
-      const title = (s.task_id && taskTitles.get(s.task_id)) || (s.task_id ? 'Deleted task' : 'No task');
+      const masked = personal && !showPersonal;
+      const title = masked ? 'Personal time' : (s.task_id && taskTitles.get(s.task_id)) || (s.task_id ? 'Deleted task' : 'No task');
       return (
         <Pressable
           key={key}
@@ -226,14 +231,14 @@ export default function ReportsScreen() {
           onPress={() => router.push({ pathname: '/edit-session', params: { sessionId: s.id } })}
         >
           {times}
-          <View style={[styles.tlBar, { backgroundColor: project?.color ?? '#999' }]} />
+          <View style={[styles.tlBar, { backgroundColor: masked ? '#999' : project?.color ?? '#999' }]} />
           <View style={styles.taskInfo}>
             <Text style={[styles.taskTitle, !s.task_id && styles.uncategorizedTitle]} numberOfLines={2}>
               {title}
             </Text>
             <Text style={styles.taskMeta} numberOfLines={1}>
-              {project?.name ?? 'Unknown project'}
-              {personal ? ' · personal' : ''}
+              {masked ? 'Personal' : project?.name ?? 'Unknown project'}
+              {personal && !masked ? ' · personal' : ''}
               {item.running ? ' · running' : ''}
             </Text>
           </View>
@@ -411,6 +416,14 @@ export default function ReportsScreen() {
               ) : (
                 timeline.map(renderTimelineItem)
               )}
+              <ShowPersonalToggle
+                shown={showPersonal}
+                hiddenCount={
+                  timeline.filter((i) => i.kind === 'entry' && projectById.get(i.session.project_id)?.kind === 'personal').length
+                }
+                onToggle={() => setShowPersonal((v) => !v)}
+                style={{ alignSelf: 'center', marginTop: 12 }}
+              />
             </ScrollView>
           ) : (
           <FlatList

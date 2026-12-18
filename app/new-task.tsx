@@ -51,7 +51,8 @@ export default function NewTaskScreen() {
   useEffect(() => {
     listProjects(db, false).then((rows) => {
       setProjects(rows);
-      if (!projectId && rows.length > 0) setProjectId(rows[0].id);
+      // Default to a work project: the app is mainly for work.
+      if (!projectId && rows.length > 0) setProjectId((rows.find((p) => p.kind === 'work') ?? rows[0]).id);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db]);
@@ -80,7 +81,7 @@ export default function NewTaskScreen() {
       const created = await createTask(db, {
         ...meetingResult.fields,
         estimate_hours: estimateHours,
-        category: meeting.type === 'meeting' ? null : category,
+        category: meeting.type === 'meeting' || projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : category,
         title: title.trim(),
         description: description.trim() || null,
         project_id: projectId,
@@ -148,8 +149,13 @@ export default function NewTaskScreen() {
 
       {meeting.type === 'task' && (
         <>
-          <Text style={styles.label}>Category (optional)</Text>
-          <CategoryPicker value={category} onChange={setCategory} />
+          {/* Categories are for work tasks only. */}
+          {projects.find((p) => p.id === projectId)?.kind !== 'personal' && (
+            <>
+              <Text style={styles.label}>Category (optional)</Text>
+              <CategoryPicker value={category} onChange={setCategory} />
+            </>
+          )}
 
           <Text style={styles.label}>Estimate (hours)</Text>
           <TextInput
