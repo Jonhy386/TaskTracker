@@ -23,7 +23,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { fromDateKey, startOfWeek, toDateKey } from '../../lib/workCalendar';
-import { formatMeetingTime, isMeeting, isRepeatingTask, occurrenceKey } from '../../lib/meetings';
+import { formatDayShort, formatMeetingTime, isMeeting, isRepeatingTask, movedFrom, occurrenceKey } from '../../lib/meetings';
 import { loadWorkSettings } from '../../lib/workSettings';
 import { getAutoZoom, useIsDesktop } from '../../lib/useDesktop';
 import {
@@ -352,8 +352,9 @@ export default function PlanWeekScreen() {
           </Text>
           <Text style={styles.itemMeta}>
             {project?.name ?? ''}
-            {task?.due_date ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
+            {task?.due_date && !task.repeat_days ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
             {item.moved ? ' · ✋ moved' : ''}
+            {task && day && movedFrom(task, day.date) ? ` · moved from ${formatDayShort(movedFrom(task, day.date)!)}` : ''}
             {isLate ? ' · ⚠ after due date' : ''}
             {item.meeting && !item.excluded && day && day.capacity === 0 && day.reason !== 'Past'
               ? ` · ⚠ ${day.reason}`

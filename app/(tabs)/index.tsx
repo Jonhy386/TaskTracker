@@ -29,7 +29,7 @@ import { withRemainingHours } from '../../lib/planner';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { effectiveDue, occursOn } from '../../lib/meetings';
+import { effectiveDue, formatDayShort, movedFrom, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
@@ -323,6 +323,7 @@ function TodayMobile() {
                     </Text>
                     <Text style={styles.rowMeta} numberOfLines={1}>
                       Meeting · {project?.name ?? ''}
+                      {movedFrom(m, toDateKey(new Date())) ? ` · moved from ${formatDayShort(movedFrom(m, toDateKey(new Date()))!).slice(0, 3)}` : ''}
                     </Text>
                   </View>
                   <MeetingLogButton task={m} date={toDateKey(new Date())} onLogged={reload} />

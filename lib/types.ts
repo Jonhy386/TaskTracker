@@ -51,6 +51,8 @@ export interface Task {
   lead_days: number | null;
   /** Repeating tasks: occurrence dates already done, comma-separated. */
   done_dates: string | null;
+  /** Repeating meetings/tasks: one-week changes, 'orig>new' pairs ('orig>' = skipped). See lib/meetings.ts. */
+  moved_dates?: string | null;
   created_by: string | null;
   /** JSON ChecklistItem[] (see lib/checklist.ts). */
   checklist?: string | null;

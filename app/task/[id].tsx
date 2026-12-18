@@ -43,6 +43,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
+import { MeetingWeeks } from '../../components/MeetingWeeks';
 import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
@@ -490,6 +491,7 @@ export function TaskDetail({
                   </View>
                 ) : null;
               })()}
+              <MeetingWeeks task={task} project={project} onChange={refresh} />
               <Text style={[styles.metaText, { marginTop: 8 }]}>
                 Minutes after: {wantsMinutes(task, project) ? `yes (${formatHours(minutesHours(task))})` : 'no'}
                 {task.needs_minutes == null ? ' · project default' : ''}

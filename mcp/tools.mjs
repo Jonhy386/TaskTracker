@@ -225,7 +225,7 @@ export function registerTools(server, { rest, userId }) {
     'create_task',
     {
       description:
-        'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time. Tasks and meetings can repeat weekly (repeat_days, from due_date); a repeating task is ONE task, each week done via done_dates. Tasks may have a start_date (not before).',
+        'Create a task or a meeting. It is tagged as created by Claude in the app. Meetings (task_type meeting) need due_date + start_time + end_time. Tasks and meetings can repeat weekly (repeat_days, from due_date); a repeating task is ONE task, each week done via done_dates. To move or skip just one week, use move_meeting_week. Tasks may have a start_date (not before).',
       inputSchema: {
         title: z.string().min(1),
         project: z.string().describe('Project id, name, alias or workspace folder'),
@@ -327,6 +327,42 @@ export function registerTools(server, { rest, userId }) {
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
       const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
       return showTask(row);
+    })
+  );
+
+  server.registerTool(
+    'move_meeting_week',
+    {
+      description:
+        "Move ONE week's occurrence of a repeating meeting (or repeating task) to another day, or skip that week, without changing the rest of the series. Example: a Friday meeting moved to Wednesday this week. Its 'Send minutes' / 'Prepare' follow-ups move with it. Use to: 'back' to undo. The task's moved_dates field lists the changes as 'usual>new' pairs ('usual>' = skipped).",
+      inputSchema: {
+        task_id: z.string(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("That week's usual date (e.g. the Friday), or the day it was already moved to"),
+        to: z
+          .string()
+          .regex(/^(\d{4}-\d{2}-\d{2}|skip|back)$/)
+          .describe("New day (YYYY-MM-DD), 'skip' to cancel just that week, or 'back' to put it back on its usual day"),
+      },
+      annotations: write,
+    },
+    safe(async ({ task_id, date, to }) => {
+      const uid = await userId();
+      const t = await getOne('tasks', task_id);
+      if (!t.repeat_days || !t.due_date) throw new Error('This is not a repeating meeting or task. Change its due_date instead.');
+      if (t.status === 'done' || t.status === 'cancelled') throw new Error(`This series is ${t.status}.`);
+      const moves = parseMoves(t.moved_dates);
+      const original = onUsualDay(t, date) ? date : [...moves].find(([from, d]) => d === date && onUsualDay(t, from))?.[0];
+      if (!original) throw new Error(`${date} is not one of this series' days (${t.repeat_days} ISO weekdays from ${t.due_date}).`);
+      if (to === 'back' || to === original) moves.delete(original);
+      else moves.set(original, to === 'skip' ? '' : to);
+      const moved_dates = formatMoves(moves);
+      const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${uid}`, { moved_dates, updated_at: nowIso() });
+      if (t.task_type === 'meeting') {
+        const ids = ['minutes', 'prep'].map((k) => enc(`${task_id}:${k}`)).join(',');
+        await rest('PATCH', `tasks?id=in.(${ids})&user_id=eq.${uid}&repeat_days=not.is.null`, { moved_dates, updated_at: nowIso() });
+      }
+      const now = moves.has(original) ? moves.get(original) || 'skipped' : original;
+      return { task: showTask(row), week_of: original, now_on: now };
     })
   );
 
@@ -618,12 +654,18 @@ export function registerTools(server, { rest, userId }) {
       const tasks = ids.length
         ? await rest(
             'GET',
-            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days`
+            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days,moved_dates`
           )
         : [];
       const byId = new Map(tasks.map((t) => [t.id, t]));
       const named = (i) => ({ ...i, title: byId.get(i.task_id)?.title ?? '(deleted)', status: byId.get(i.task_id)?.status });
-      const live = withRemainingHours(plan, byId, lisbonToday());
+      // Repeating meetings moved / skipped for one week after the plan was saved.
+      const moved = await rest(
+        'GET',
+        `tasks?user_id=eq.${uid}&task_type=eq.meeting&moved_dates=not.is.null&repeat_days=not.is.null&status=in.(not_started,in_progress)&select=id,title,status,due_date,task_type,repeat_days,moved_dates,start_time,end_time`
+      );
+      for (const m of moved) if (!byId.has(m.id)) byId.set(m.id, m);
+      const live = withRemainingHours(withMovedMeetings(plan, moved), byId, lisbonToday());
       return {
         week_start: monday,
         saved: true,
@@ -678,5 +720,68 @@ function withRemainingHours(plan, byId, todayKey) {
     ...plan,
     days: plan.days.map((d) => (d.date < todayKey ? d : { ...d, items: trimList(d.items) })),
     overflow: trimList(plan.overflow),
+  };
+}
+
+// One-week changes to repeating meetings / tasks (same as lib/meetings.ts).
+// moved_dates: 'usual>new' pairs, comma-separated; 'usual>' = skipped.
+function parseMoves(raw) {
+  const map = new Map();
+  for (const pair of String(raw ?? '').split(',')) {
+    const [from, to = ''] = pair.split('>');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from ?? '') && (to === '' || /^\d{4}-\d{2}-\d{2}$/.test(to))) map.set(from, to);
+  }
+  return map;
+}
+
+function formatMoves(map) {
+  const list = [...map].sort(([a], [b]) => a.localeCompare(b)).map(([from, to]) => `${from}>${to}`);
+  return list.length ? list.join(',') : null;
+}
+
+function onUsualDay(t, date) {
+  if (!t.repeat_days || !t.due_date || date < t.due_date) return false;
+  const js = new Date(date + 'T12:00:00Z').getUTCDay();
+  return t.repeat_days.split(',').map(Number).includes(js === 0 ? 7 : js);
+}
+
+function movedFrom(t, date) {
+  for (const [from, to] of parseMoves(t.moved_dates)) if (to === date && onUsualDay(t, from)) return from;
+  return null;
+}
+
+function meetingOn(t, date) {
+  return !!movedFrom(t, date) || (onUsualDay(t, date) && !parseMoves(t.moved_dates).has(date));
+}
+
+const hoursBetween = (a, b) => {
+  const m = (x) => Number(x.slice(0, 2)) * 60 + Number(x.slice(3, 5));
+  return a && b ? Math.max(0, Math.round(((m(b) - m(a)) / 60) * 100) / 100) : 0;
+};
+
+// Same as withMovedMeetings in lib/planner.ts: a saved plan is a snapshot, so
+// a meeting moved for one week leaves its usual day and lands on the new one.
+function withMovedMeetings(plan, meetings) {
+  if (!meetings.length) return plan;
+  const byId = new Map(meetings.map((m) => [m.id, m]));
+  const excluded = new Set(plan.excluded ?? []);
+  return {
+    ...plan,
+    days: plan.days.map((day) => {
+      const items = day.items.filter((i) => {
+        const m = i.meeting ? byId.get(i.task_id) : undefined;
+        return !(m && parseMoves(m.moved_dates).has(day.date) && !meetingOn(m, day.date));
+      });
+      const arriving = meetings
+        .filter((m) => movedFrom(m, day.date) && !items.some((i) => i.meeting && i.task_id === m.id))
+        .map((m) => ({
+          task_id: m.id,
+          hours: hoursBetween(m.start_time, m.end_time),
+          meeting: true,
+          moved_from: movedFrom(m, day.date),
+          ...(excluded.has(`${m.id}@${day.date}`) ? { excluded: true } : {}),
+        }));
+      return { ...day, items: [...arriving, ...items] };
+    }),
   };
 }
