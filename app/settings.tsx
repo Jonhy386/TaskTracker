@@ -14,6 +14,7 @@ import {
   View,
 } from "react-native";
 import DateTimePicker from "../components/DateTimePickerCompat";
+import { CategoryManager } from "../components/CategoryManager";
 import { showAlert } from "../lib/alert";
 import { formatDateDMY, formatHours, parseHours } from "../lib/format";
 import {
@@ -88,7 +89,7 @@ export default function SettingsScreen() {
   const [staleText, setStaleText] = useState(String(DEFAULT_STALE_DAYS));
   const [showDayOffPicker, setShowDayOffPicker] = useState(false);
   const [timesText, setTimesText] = useState(() => timesToText(getCachedWorkSettings()));
-  const [tab, setTab] = useState<"schedule" | "projects" | "general">(
+  const [tab, setTab] = useState<"schedule" | "projects" | "categories" | "general">(
     "schedule",
   );
 
@@ -357,6 +358,7 @@ export default function SettingsScreen() {
           [
             ["schedule", "Schedule"],
             ["projects", "Projects"],
+            ["categories", "Categories"],
             ["general", "General"],
           ] as const
         ).map(([key, label]) => (
@@ -609,6 +611,13 @@ export default function SettingsScreen() {
               {apiKeySaved ? "Update Key" : "Save Key"}
             </Text>
           </Pressable>
+        </>
+      )}
+
+      {tab === "categories" && (
+        <>
+          <Text style={styles.sectionTitle}>Categories</Text>
+          <CategoryManager />
         </>
       )}
 
