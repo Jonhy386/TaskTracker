@@ -178,7 +178,7 @@ export function registerTools(server, { rest, userId }) {
     'list_projects',
     {
       description:
-        "List João's TaskTracker projects. kind is 'work' (counts toward weekly work capacity) or 'personal'. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog). aliases are other names João uses for it (e.g. AQS = Aquinos); any tool's `project` argument accepts them.",
+        "List João's TaskTracker projects. kind is 'work' (counts toward weekly work capacity) or 'personal'. workspace_folder links a project to a folder in his Claude workspace (e.g. projects/watchlog). aliases are other names João uses for it (e.g. AQS = Aquinos); any tool's `project` argument accepts them. managed = \"I'm managing a project here\" (João is the project manager and there's a project to manage; see get_project_plan), next_action_task_id = its next action.",
       inputSchema: { include_closed: z.boolean().optional().describe('Include closed projects (default false)') },
       annotations: readOnly,
     },
@@ -186,7 +186,9 @@ export function registerTools(server, { rest, userId }) {
       const projects = await listProjects();
       return projects
         .filter((p) => include_closed || !p.is_closed)
-        .map(({ id, name, color, is_closed, kind, priority, workspace_folder, aliases }) => ({ id, name, aliases: aliasList({ aliases }), color, is_closed, kind, priority, workspace_folder }));
+        .map(({ id, name, color, is_closed, kind, priority, workspace_folder, aliases, managed, next_action_task_id }) => ({
+          id, name, aliases: aliasList({ aliases }), color, is_closed, kind, priority, workspace_folder, managed: !!managed, next_action_task_id: next_action_task_id ?? null,
+        }));
     })
   );
 
@@ -224,7 +226,7 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'update_project',
     {
-      description: 'Rename a project, set its aliases (other names), link it to a workspace folder, set it as work/personal, set its planning priority, or close/reopen it.',
+      description: "Rename a project, set its aliases (other names), link it to a workspace folder, set it as work/personal, set its planning priority, close/reopen it, or switch \"I'm managing a project here\" (managed) on or off. managed means João is the project manager AND there is an active project to manage (not just support and meetings); the macro plan (phases), phase risk warning and next action only apply when it's on. Set the next action with set_next_action.",
       inputSchema: {
         project: z.string().describe('Project id, name, alias or workspace folder'),
         name: z.string().optional(),
@@ -233,6 +235,7 @@ export function registerTools(server, { rest, userId }) {
         kind: z.enum(['work', 'personal']).optional(),
         priority: z.enum(['high', 'medium', 'low']).optional().describe('Planning priority (work projects)'),
         aliases: z.array(z.string()).optional().describe('Replaces the full alias list; [] clears it'),
+        managed: z.boolean().optional().describe("\"I'm managing a project here\" (work projects)"),
       },
       annotations: write,
     },
@@ -294,10 +297,11 @@ export function registerTools(server, { rest, userId }) {
         waiting_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Tasks: date it should arrive by; after it, the app flags it to chase'),
         needs_minutes: z.boolean().nullable().optional().describe("Meetings: a 'Send minutes' follow-up after it (null = project default)"),
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: hours of preparation needed beforehand (null/0 = none); the app creates a linked "Prepare" task'),
+        phase_id: z.string().nullable().optional().describe('Managed projects: the macro-plan phase this task moves forward (id from get_project_plan)'),
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
@@ -330,6 +334,7 @@ export function registerTools(server, { rest, userId }) {
         waiting_until: isMtg || !waiting_on ? null : waiting_until ?? null,
         needs_minutes: isMtg ? needs_minutes ?? null : null,
         prep_hours: isMtg && prep_hours ? prep_hours : null,
+        phase_id: !isMtg && phase_id ? (await checkPhase(phase_id, p.id)).id : null,
         created_by: 'claude',
       });
       return showTask(row);
@@ -339,7 +344,7 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'update_task',
     {
-      description: 'Update a task: title, description, status, due date, estimate, category, week pin, project, checklist (whole list), waiting-on, or meeting minutes/preparation. Tasks cannot be deleted; use status "cancelled" instead. To tick or add single checklist items use edit_checklist.',
+      description: 'Update a task: title, description, status, due date, estimate, category, week pin, project, checklist (whole list), waiting-on, meeting minutes/preparation, or its phase (managed projects). Tasks cannot be deleted; use status "cancelled" instead. To tick or add single checklist items use edit_checklist.',
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -362,6 +367,7 @@ export function registerTools(server, { rest, userId }) {
         waiting_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Date it should arrive by'),
         needs_minutes: z.boolean().nullable().optional().describe("Meetings: 'Send minutes' follow-up (null = project default)"),
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
+        phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
       },
       annotations: write,
     },
@@ -375,6 +381,8 @@ export function registerTools(server, { rest, userId }) {
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
+      if (patch.phase_id) await checkPhase(patch.phase_id, target.id);
+      else if (project && target.id !== current.project_id && patch.phase_id === undefined) patch.phase_id = null; // a phase belongs to one project
       const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
       return showTask(row);
     })
@@ -488,6 +496,12 @@ export function registerTools(server, { rest, userId }) {
       if (title !== undefined) patch.title = title;
       if (body !== undefined) patch.body = body;
       if (project !== undefined) patch.project_id = project === null ? null : (await resolveProject(project)).id;
+      if (phase_id) {
+        const ph = await checkPhase(phase_id);
+        const projectId = patch.project_id !== undefined ? patch.project_id : current.project_id;
+        if (projectId && projectId !== ph.project_id) throw new Error(`Phase "${ph.name}" belongs to another project.`);
+        Object.assign(patch, { phase_id: ph.id, project_id: ph.project_id });
+      } else if (phase_id === null || (patch.project_id !== undefined && patch.project_id !== current.project_id)) patch.phase_id = null;
       if (effort !== undefined) patch.effort = effort;
       if (priority !== undefined) patch.priority = priority;
       if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body, project, effort or priority.');
@@ -848,12 +862,16 @@ export function registerTools(server, { rest, userId }) {
     ]);
     const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
     const byId = new Map(tasks.map((t) => [t.id, t]));
+    const phaseIds = [...new Set(list.map((o) => o.phase_id).filter(Boolean))];
+    const phaseRows = phaseIds.length ? await rest('GET', `project_phases?id=in.(${phaseIds.map(enc).join(',')})&select=id,name`) : [];
+    const phaseNames = Object.fromEntries(phaseRows.map((p) => [p.id, p.name]));
     return list.map(({ user_id, ...o }) => {
       const linked = o.task_ids.map((id) => byId.get(id) ?? { id, title: '(deleted task)', status: null });
       const counted = linked.filter((t) => t.status && t.status !== 'cancelled');
       return {
         ...o,
         project: names[o.project_id] ?? null,
+        phase: phaseNames[o.phase_id] ?? null,
         tasks: linked,
         progress: { done: counted.filter((t) => t.status === 'done').length, total: counted.length },
       };
@@ -894,13 +912,16 @@ export function registerTools(server, { rest, userId }) {
         week_start: dateSchema.describe('Any date in the week (YYYY-MM-DD)'),
         title: z.string().min(1).max(200),
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
+        phase_id: z.string().optional().describe("Managed projects: the macro-plan phase this objective advances (from get_project_plan); shown in the plan email"),
         task_ids: z.array(z.string()).optional(),
       },
       annotations: write,
     },
-    safe(async ({ week_start, title, project, task_ids }) => {
+    safe(async ({ week_start, title, project, phase_id, task_ids }) => {
       const uid = await userId();
-      const p = project ? await resolveProject(project) : null;
+      const ph = phase_id ? await checkPhase(phase_id) : null;
+      const p = project ? await resolveProject(project) : ph ? await getOne('projects', ph.project_id) : null;
+      if (ph && ph.project_id !== p.id) throw new Error(`Phase "${ph.name}" belongs to another project.`);
       const now = nowIso();
       const [row] = await rest('POST', 'weekly_objectives', {
         id: uuid(),
@@ -908,6 +929,7 @@ export function registerTools(server, { rest, userId }) {
         week_start: mondayOf(week_start),
         title: title.trim(),
         project_id: p?.id ?? null,
+        phase_id: ph?.id ?? null,
         task_ids: await checkTaskIds(task_ids),
         sort: Date.now() % 1_000_000_000,
         created_by: 'claude',
@@ -928,6 +950,7 @@ export function registerTools(server, { rest, userId }) {
         title: z.string().min(1).max(200).optional(),
         week_start: dateSchema.optional().describe('Move it to the week of this date'),
         project: z.string().nullable().optional().describe('Project id/name/alias, or null to unlink'),
+        phase_id: z.string().nullable().optional().describe('Managed projects: phase it advances, or null to unlink'),
         task_ids: z.array(z.string()).optional().describe('Replaces the whole list of linked tasks'),
         add_task_ids: z.array(z.string()).optional(),
         remove_task_ids: z.array(z.string()).optional(),
@@ -936,7 +959,7 @@ export function registerTools(server, { rest, userId }) {
       },
       annotations: write,
     },
-    safe(async ({ id, title, week_start, project, task_ids, add_task_ids, remove_task_ids, status, reason }) => {
+    safe(async ({ id, title, week_start, project, phase_id, task_ids, add_task_ids, remove_task_ids, status, reason }) => {
       const current = await getOne('weekly_objectives', id);
       const patch = {};
       if (title !== undefined) patch.title = title.trim();
@@ -959,7 +982,8 @@ export function registerTools(server, { rest, userId }) {
   async function planEmail(week) {
     const list = await objectivesBetween(week, addDays(week, 14));
     const names = Object.fromEntries((await listProjects()).map((p) => [p.id, p.name]));
-    const label = (o) => (names[o.project_id] ? `[${names[o.project_id]}] ${o.title}` : o.title);
+    const phaseNames = Object.fromEntries((await rest('GET', `project_phases?user_id=eq.${await userId()}&select=id,name`)).map((p) => [p.id, p.name]));
+    const label = (o) => `${names[o.project_id] ? `[${names[o.project_id]}] ` : ''}${o.title}${phaseNames[o.phase_id] ? ` (phase: ${phaseNames[o.phase_id]})` : ''}`;
     const short = (k) => `${k.slice(8, 10)}/${k.slice(5, 7)}`;
     const lines = [`Checkpoint: week of ${short(week)}`];
     const past = list.filter((o) => o.week_start === week);
@@ -1160,6 +1184,238 @@ export function registerTools(server, { rest, userId }) {
       return { stale_after_days: days };
     })
   );
+
+  // ---------- Project management: managed projects, phases, risk, next action ----------
+  // Same logic as lib/projectPlan.ts. A project is "managed" when João is its project manager
+  // and there is a project to manage; phases (project_phases) have a required target date and
+  // aren't ordered; tasks and objectives link to a phase with phase_id.
+  const isOpenTask = (t) => t.status === 'not_started' || t.status === 'in_progress';
+  const round2 = (h) => Math.round(h * 100) / 100;
+
+  async function checkPhase(id, projectId) {
+    const ph = await getOne('project_phases', id);
+    if (projectId && ph.project_id !== projectId) throw new Error(`Phase "${ph.name}" belongs to another project.`);
+    return ph;
+  }
+
+  async function workSettings() {
+    const [row] = await rest('GET', `user_settings?user_id=eq.${await userId()}&select=work_hours_per_day,work_days,days_off,daily_buffer_minutes`);
+    return {
+      hoursPerDay: row?.work_hours_per_day == null ? 7.5 : Number(row.work_hours_per_day),
+      workDays: row?.work_days ?? [1, 2, 3, 4, 5],
+      daysOff: new Set(row?.days_off ?? []),
+      bufferMinutes: row?.daily_buffer_minutes == null ? 30 : Number(row.daily_buffer_minutes),
+    };
+  }
+
+  // Same as capacityBetween in lib/projectPlan.ts.
+  function capacityBetween(settings, meetings, fromKey, toKey) {
+    if (toKey < fromKey) return 0;
+    const buffer = Math.max(0, settings.bufferMinutes / 60);
+    let total = 0;
+    for (let key = fromKey, i = 0; key <= toKey && i < 800; key = addDays(key, 1), i++) {
+      const js = new Date(key + 'T12:00:00Z').getUTCDay();
+      if (!settings.workDays.includes(js === 0 ? 7 : js) || isHoliday(key) || settings.daysOff.has(key)) continue;
+      let hours = settings.hoursPerDay - Math.min(buffer, settings.hoursPerDay);
+      for (const m of meetings) {
+        const on = m.repeat_days ? m.status !== 'done' && meetingOn(m, key) : m.due_date === key;
+        if (on) hours -= hoursBetween(m.start_time, m.end_time);
+      }
+      total += Math.max(0, hours);
+    }
+    return round2(total);
+  }
+
+  const hoursLeftOf = (t) => (t.estimate_hours == null ? null : Math.max(0, round2(t.estimate_hours - (t.total_time_seconds ?? 0) / 3600)));
+  const RISK_TEXT = { done: 'done', ok: 'on track', tight: 'tight', at_risk: 'at risk', overdue: 'date passed', no_tasks: 'no tasks linked' };
+
+  // Everything get_project_plan needs, read once.
+  async function planContext() {
+    const uid = await userId();
+    const [projects, phases, tasks, settings] = await Promise.all([
+      listProjects(),
+      rest('GET', `project_phases?user_id=eq.${uid}&select=*&order=target_date,sort`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id`),
+      workSettings(),
+    ]);
+    return { projects, phases, tasks, settings };
+  }
+
+  // Same as phaseStatuses in lib/projectPlan.ts.
+  function phaseStatus(ph, ctx, today) {
+    const projectsById = new Map(ctx.projects.map((p) => [p.id, p]));
+    const phasesById = new Map(ctx.phases.map((p) => [p.id, p]));
+    const isWork = (pid) => projectsById.get(pid)?.kind === 'work' && !projectsById.get(pid)?.is_closed;
+    const meetings = ctx.tasks.filter((t) => t.task_type === 'meeting' && isWork(t.project_id));
+    const work = ctx.tasks.filter((t) => t.task_type !== 'meeting' && !t.repeat_days);
+    const linked = work.filter((t) => t.phase_id === ph.id);
+    const open = linked.filter(isOpenTask);
+    const remaining = round2(open.reduce((s, t) => s + (hoursLeftOf(t) ?? 0), 0));
+    const capacity = capacityBetween(ctx.settings, meetings, today, ph.target_date);
+    let committed = 0;
+    for (const t of work) {
+      if (!isOpenTask(t) || !isWork(t.project_id)) continue;
+      const tp = t.phase_id ? phasesById.get(t.phase_id) : null;
+      const by = tp && !tp.done && projectsById.get(tp.project_id)?.managed ? tp.target_date : t.due_date;
+      if (by && by <= ph.target_date) committed += hoursLeftOf(t) ?? 0;
+    }
+    committed = round2(committed);
+    const level = ph.done ? 'done' : ph.target_date < today ? 'overdue' : linked.length === 0 ? 'no_tasks' : remaining > capacity ? 'at_risk' : committed > capacity ? 'tight' : 'ok';
+    return {
+      id: ph.id,
+      name: ph.name,
+      target_date: ph.target_date,
+      done: !!ph.done,
+      risk: level,
+      risk_text: RISK_TEXT[level],
+      progress: { done: linked.filter((t) => t.status === 'done').length, total: linked.length },
+      hours_left: remaining,
+      open_tasks_without_estimate: open.filter((t) => t.estimate_hours == null).length,
+      work_hours_until_target: capacity,
+      hours_due_by_target_overall: committed,
+      tasks: linked.map((t) => ({ id: t.id, title: t.title, status: t.status, estimate_hours: t.estimate_hours, hours_left: hoursLeftOf(t) })),
+    };
+  }
+
+  // Same as nextActionProblem in lib/projectPlan.ts.
+  function nextActionOf(p, tasks) {
+    const t = p.next_action_task_id ? tasks.find((x) => x.id === p.next_action_task_id && x.project_id === p.id) : null;
+    const problem = !t ? 'missing' : !isOpenTask(t) ? 'finished' : t.waiting_on ? 'waiting' : null;
+    return {
+      task: t ? { id: t.id, title: t.title, status: t.status, waiting_on: t.waiting_on ?? null } : null,
+      problem,
+      flag: problem ? `${p.name} ${problem === 'missing' ? 'has nothing to do next' : problem === 'finished' ? 'next action is finished' : 'next action is waiting on someone'}` : null,
+    };
+  }
+
+  server.registerTool(
+    'get_project_plan',
+    {
+      description:
+        "Project management view of the projects João manages (managed = \"I'm managing a project here\"): each one's next action (flagged when missing, finished or waiting on someone, as in the Friday review) and its macro plan: phases with target dates (not ordered), progress of linked tasks, and the deadline risk: hours left on the phase's open tasks (estimate minus logged) vs João's work hours from today to the target date (work days minus holidays, days off, meetings and the daily buffer). risk: ok / tight (everything due by that date together doesn't fit) / at_risk (the phase alone doesn't fit) / overdue / done / no_tasks. Pass project for one project (also works if it isn't managed yet, to see its phases).",
+      inputSchema: { project: z.string().optional().describe('Project id, name, alias or workspace folder; default all managed projects') },
+      annotations: readOnly,
+    },
+    safe(async ({ project }) => {
+      const ctx = await planContext();
+      const today = lisbonToday();
+      const list = project ? [await resolveProject(project)] : ctx.projects.filter((p) => p.managed && !p.is_closed && p.kind === 'work');
+      return {
+        today,
+        projects: list.map((p) => ({
+          id: p.id,
+          name: p.name,
+          managed: !!p.managed,
+          next_action: p.managed ? nextActionOf(p, ctx.tasks) : null,
+          phases: ctx.phases.filter((ph) => ph.project_id === p.id).map((ph) => phaseStatus(ph, ctx, today)),
+        })),
+      };
+    })
+  );
+
+  server.registerTool(
+    'create_phase',
+    {
+      description:
+        "Add a phase to a project's macro plan, with its target date (required). Phases aren't ordered: several can run at once. The project should be managed (update_project managed: true); it's switched on if it isn't. Link tasks with update_phase add_task_ids or update_task phase_id.",
+      inputSchema: {
+        project: z.string().describe('Project id, name, alias or workspace folder'),
+        name: z.string().min(1).max(120),
+        target_date: dateSchema.describe('YYYY-MM-DD'),
+        task_ids: z.array(z.string()).optional().describe("Tasks of this project to link to the phase"),
+      },
+      annotations: write,
+    },
+    safe(async ({ project, name, target_date, task_ids }) => {
+      const p = await resolveProject(project);
+      if (p.kind !== 'work') throw new Error(`${p.name} is a personal project; macro plans are for work projects.`);
+      const uid = await userId();
+      if (!p.managed) await rest('PATCH', `projects?id=eq.${enc(p.id)}&user_id=eq.${uid}`, { managed: true, updated_at: nowIso() });
+      const now = nowIso();
+      const [row] = await rest('POST', 'project_phases', {
+        id: uuid(),
+        user_id: uid,
+        project_id: p.id,
+        name: name.trim(),
+        target_date,
+        done: false,
+        sort: Date.now() % 1_000_000_000,
+        created_by: 'claude',
+        created_at: now,
+        updated_at: now,
+      });
+      if (task_ids?.length) await linkTasksToPhase(row, task_ids);
+      const ctx = await planContext();
+      return { ...phaseStatus(row, ctx, lisbonToday()), project: p.name, project_was_switched_to_managed: !p.managed };
+    })
+  );
+
+  async function linkTasksToPhase(ph, ids, unlink = false) {
+    const uid = await userId();
+    const uniq = [...new Set(ids)];
+    const found = await rest('GET', `tasks?id=in.(${uniq.map(enc).join(',')})&user_id=eq.${uid}&select=id,project_id,title,phase_id`);
+    for (const id of uniq) {
+      const t = found.find((x) => x.id === id);
+      if (!t) throw new Error(`No task with id ${id}`);
+      if (!unlink && t.project_id !== ph.project_id) throw new Error(`"${t.title}" is in another project than phase "${ph.name}".`);
+    }
+    for (const t of found) {
+      if (unlink && t.phase_id !== ph.id) continue;
+      await rest('PATCH', `tasks?id=eq.${enc(t.id)}&user_id=eq.${uid}`, { phase_id: unlink ? null : ph.id, updated_at: nowIso() });
+    }
+  }
+
+  server.registerTool(
+    'update_phase',
+    {
+      description: "Change a phase of a project's macro plan: name, target date, done, or which tasks belong to it. Phases can't be deleted from here (João can in the app).",
+      inputSchema: {
+        id: z.string(),
+        name: z.string().min(1).max(120).optional(),
+        target_date: dateSchema.optional(),
+        done: z.boolean().optional().describe('Phase finished'),
+        add_task_ids: z.array(z.string()).optional().describe('Link these tasks (same project) to the phase'),
+        remove_task_ids: z.array(z.string()).optional().describe('Unlink these tasks from the phase'),
+      },
+      annotations: write,
+    },
+    safe(async ({ id, name, target_date, done, add_task_ids, remove_task_ids }) => {
+      const ph = await checkPhase(id);
+      const patch = {};
+      if (name !== undefined) patch.name = name.trim();
+      if (target_date !== undefined) patch.target_date = target_date;
+      if (done !== undefined) patch.done = done;
+      let row = ph;
+      if (Object.keys(patch).length) [row] = await rest('PATCH', `project_phases?id=eq.${enc(id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
+      if (add_task_ids?.length) await linkTasksToPhase(row, add_task_ids);
+      if (remove_task_ids?.length) await linkTasksToPhase(row, remove_task_ids, true);
+      return phaseStatus(row, await planContext(), lisbonToday());
+    })
+  );
+
+  server.registerTool(
+    'set_next_action',
+    {
+      description:
+        "Set a managed project's next action: the one open task that moves it forward. If there's none (e.g. its only open task is waiting on the client), create one first with create_task (e.g. \"Chase client for the data\") and set it here. null clears it.",
+      inputSchema: {
+        project: z.string().describe('Project id, name, alias or workspace folder'),
+        task_id: z.string().nullable(),
+      },
+      annotations: write,
+    },
+    safe(async ({ project, task_id }) => {
+      const p = await resolveProject(project);
+      if (task_id) {
+        const t = await getOne('tasks', task_id);
+        if (t.project_id !== p.id) throw new Error(`"${t.title}" isn't in ${p.name}.`);
+        if (!isOpenTask(t)) throw new Error(`"${t.title}" is ${t.status}; pick an open task.`);
+      }
+      const [row] = await rest('PATCH', `projects?id=eq.${enc(p.id)}&user_id=eq.${await userId()}`, { next_action_task_id: task_id, updated_at: nowIso() });
+      const tasks = task_id ? [await getOne('tasks', task_id)] : [];
+      return { project: p.name, managed: !!row.managed, next_action: nextActionOf(row, tasks) };
+    })
+  );
 }
 
 // Today in João's time zone (the Worker runs in UTC).
@@ -1285,4 +1541,21 @@ function withMovedMeetings(plan, meetings) {
       return { ...day, items: [...arriving, ...items] };
     }),
   };
+}
+
+// Portuguese national holidays plus São João (Porto). Same as holidaysForYear in lib/workCalendar.ts.
+const holidayYears = new Map();
+function isHoliday(key) {
+  const year = Number(key.slice(0, 4));
+  if (!holidayYears.has(year)) {
+    const a = year % 19, b = Math.floor(year / 100), c = year % 100, d = Math.floor(b / 4), e = b % 4;
+    const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    const day = ((h + l - 7 * m + 114) % 31) + 1;
+    const easter = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const fixed = ['01-01', '04-25', '05-01', '06-10', '06-24', '08-15', '10-05', '11-01', '12-01', '12-08', '12-25'].map((md) => `${year}-${md}`);
+    holidayYears.set(year, new Set([...fixed, addDays(easter, -2), easter, addDays(easter, 60)]));
+  }
+  return holidayYears.get(year).has(key);
 }

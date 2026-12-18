@@ -20,7 +20,7 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
 }
 
 async function migrateVersions(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 18;
+  const DATABASE_VERSION = 19;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -259,6 +259,16 @@ async function migrateVersions(db: SQLiteDatabase) {
       ALTER TABLE ideas ADD COLUMN priority INTEGER;
     `);
     currentVersion = 18;
+  }
+
+  if (currentVersion === 18) {
+    // Project management: "I'm managing a project here", next action, task phase.
+    await db.execAsync(`
+      ALTER TABLE projects ADD COLUMN managed INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE projects ADD COLUMN next_action_task_id TEXT;
+      ALTER TABLE tasks ADD COLUMN phase_id TEXT;
+    `);
+    currentVersion = 19;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

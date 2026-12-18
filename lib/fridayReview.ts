@@ -20,6 +20,8 @@ export interface WeeklyObjective {
   week_start: string;
   title: string;
   project_id: string | null;
+  /** Managed projects: the macro-plan phase this objective advances. */
+  phase_id?: string | null;
   task_ids: string[];
   /** Written in the Friday review; null = not reviewed yet. */
   status: ObjectiveStatus | null;
@@ -68,7 +70,7 @@ function writeCache(key: string, value: unknown) {
 
 // ---------- objectives ----------
 
-const OBJ_COLUMNS = 'id, week_start, title, project_id, task_ids, status, reason, sort, created_by, created_at, updated_at';
+const OBJ_COLUMNS = 'id, week_start, title, project_id, phase_id, task_ids, status, reason, sort, created_by, created_at, updated_at';
 const objCacheKey = (from: string, to: string) => `objectives_${from}_${to}`;
 
 export const sortObjectives = (list: WeeklyObjective[]) =>
@@ -90,7 +92,7 @@ export async function loadObjectives(userId: string, fromWeek: string, toWeek: s
 
 export async function createObjective(
   userId: string,
-  fields: { week_start: string; title: string; project_id?: string | null; task_ids?: string[]; sort?: number }
+  fields: { week_start: string; title: string; project_id?: string | null; phase_id?: string | null; task_ids?: string[]; sort?: number }
 ): Promise<WeeklyObjective> {
   const now = new Date().toISOString();
   const row: WeeklyObjective = {
@@ -98,6 +100,7 @@ export async function createObjective(
     week_start: weekOf(fields.week_start),
     title: fields.title.trim(),
     project_id: fields.project_id ?? null,
+    phase_id: fields.phase_id ?? null,
     task_ids: fields.task_ids ?? [],
     status: null,
     reason: null,
@@ -114,7 +117,7 @@ export async function createObjective(
 export async function updateObjective(
   userId: string,
   id: string,
-  fields: Partial<Pick<WeeklyObjective, 'title' | 'project_id' | 'task_ids' | 'status' | 'reason' | 'week_start' | 'sort'>>
+  fields: Partial<Pick<WeeklyObjective, 'title' | 'project_id' | 'phase_id' | 'task_ids' | 'status' | 'reason' | 'week_start' | 'sort'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('weekly_objectives')
@@ -151,11 +154,13 @@ export function objectiveProgress(o: WeeklyObjective, tasksById: Map<string, Tas
 export function planEmailText(
   weekStart: string,
   objectives: WeeklyObjective[],
-  projectName: (id: string | null) => string | null
+  projectName: (id: string | null) => string | null,
+  phaseName: (id: string | null | undefined) => string | null = () => null
 ): string {
   const label = (o: WeeklyObjective) => {
     const p = projectName(o.project_id);
-    return p ? `[${p}] ${o.title}` : o.title;
+    const ph = phaseName(o.phase_id);
+    return `${p ? `[${p}] ` : ''}${o.title}${ph ? ` (phase: ${ph})` : ''}`;
   };
   const forWeek = (w: string) => sortObjectives(objectives.filter((o) => o.week_start === w));
   const lines: string[] = [];

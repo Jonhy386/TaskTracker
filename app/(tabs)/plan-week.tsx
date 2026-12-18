@@ -5,6 +5,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { DragHandle } from '../../components/DragHandle';
+import { WeekObjectives } from '../../components/WeekObjectives';
 import { showAlert } from '../../lib/alert';
 import { formatDateDMY, formatHours } from '../../lib/format';
 import {
@@ -343,6 +344,7 @@ export default function PlanWeekScreen() {
   const shownPlan = shown.kind === 'saved' ? withRemainingHours(shown.plan, tasks) : shown.kind === 'draft' ? shown.plan : null;
   const days: PlanDay[] = shownPlan ? shownPlan.days.map((d) => ({ ...d, items: d.items.filter(live) })) : [];
   const overflow: PlanItem[] = shownPlan ? shownPlan.overflow.filter(live) : [];
+  const plannedIds = shownPlan ? new Set(days.flatMap((d) => d.items.filter((i) => !i.meeting).map((i) => i.task_id))) : null;
   const capacity = days.reduce((s, d) => s + d.capacity, 0);
   const meetingHoursOf = (d: PlanDay) =>
     Math.round(d.items.filter((i) => i.meeting && !i.excluded).reduce((x, i) => x + i.hours, 0) * 100) / 100;
@@ -761,6 +763,7 @@ export default function PlanWeekScreen() {
             {status}
           </View>
           {rulesBox}
+          {!loading && <WeekObjectives userId={userId} weekKey={weekKey} tasks={tasks} projects={projects} plannedIds={plannedIds} />}
           {loading ? (
             <ActivityIndicator style={{ marginTop: 24 }} />
           ) : shown.kind === 'none' ? (
@@ -795,6 +798,7 @@ export default function PlanWeekScreen() {
       {rulesBox}
       {actions}
       {status}
+      {!loading && <WeekObjectives userId={userId} weekKey={weekKey} tasks={tasks} projects={projects} plannedIds={plannedIds} />}
 
       {loading ? (
         <ActivityIndicator style={{ marginTop: 24 }} />

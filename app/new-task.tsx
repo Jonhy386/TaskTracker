@@ -18,7 +18,7 @@ import {
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, parseHours } from '../lib/format';
 import { dueDateAllowed } from '../lib/meetings';
-import { createTask, deleteIdea, listProjects } from '../lib/queries';
+import { createTask, deleteIdea, listProjects, updateProject } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
 
@@ -27,11 +27,13 @@ export default function NewTaskScreen() {
   const router = useRouter();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const { prefillTitle, prefillDescription, prefillProjectId, ideaId } = useLocalSearchParams<{
+  const { prefillTitle, prefillDescription, prefillProjectId, ideaId, nextAction } = useLocalSearchParams<{
     prefillTitle?: string;
     prefillDescription?: string;
     prefillProjectId?: string;
     ideaId?: string;
+    /** '1': the new task becomes its project's next action (Project plans / Friday review). */
+    nextAction?: string;
   }>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [title, setTitle] = useState(prefillTitle ? decodeURIComponent(prefillTitle) : '');
@@ -75,7 +77,7 @@ export default function NewTaskScreen() {
     }
     setSaving(true);
     try {
-      await createTask(db, {
+      const created = await createTask(db, {
         ...meetingResult.fields,
         estimate_hours: estimateHours,
         category: meeting.type === 'meeting' ? null : category,
@@ -86,6 +88,9 @@ export default function NewTaskScreen() {
       });
       if (ideaId) {
         await deleteIdea(db, ideaId);
+      }
+      if (nextAction === '1' && meeting.type !== 'meeting') {
+        await updateProject(db, created.project_id, { next_action_task_id: created.id });
       }
       router.back();
     } finally {

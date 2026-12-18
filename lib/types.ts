@@ -17,6 +17,10 @@ export interface Project {
   aliases: string | null;
   /** Default for this project's meetings: a "Send minutes" follow-up after each one. */
   needs_minutes?: number | null;
+  /** 1 = "I'm managing a project here": macro plan, risk warning and next action show. */
+  managed?: number | null;
+  /** Managed projects: the one task that moves the project forward. */
+  next_action_task_id?: string | null;
 }
 
 export interface ChecklistItem {
@@ -68,6 +72,8 @@ export interface Task {
   link_kind?: LinkKind | null;
   /** Optional type of work, e.g. 'Configuration' (see lib/categories.ts). */
   category?: string | null;
+  /** Managed projects: the macro-plan phase this task moves forward (lib/projectPlan.ts). */
+  phase_id?: string | null;
 }
 
 export interface TimeSession {
