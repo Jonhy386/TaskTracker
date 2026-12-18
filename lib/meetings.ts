@@ -43,15 +43,99 @@ export function repeatDays(task: Pick<Task, 'repeat_days'>): number[] {
   return task.repeat_days ? task.repeat_days.split(',').map(Number).filter((n) => n >= 1 && n <= 7) : [];
 }
 
+function isoWeekday(date: string): number {
+  const [y, m, d] = date.split('-').map(Number);
+  const js = new Date(y, m - 1, d).getDay();
+  return js === 0 ? 7 : js;
+}
+
+// --- One-week changes to a repeating series ---
+// moved_dates: 'orig>new' pairs, comma-separated, e.g. '2026-12-19>2026-12-17'.
+// 'orig>' (nothing after) = that week is skipped. The rest of the series
+// stays on its usual weekdays. A moved occurrence is known by its new date
+// (done_dates, time logs and week plans use the day it really happens).
+
+/** Original date -> new date ('' = skipped). */
+export function movedDates(task: Pick<Task, 'moved_dates'>): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const pair of (task.moved_dates ?? '').split(',')) {
+    const [from, to = ''] = pair.split('>');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from ?? '') && (to === '' || /^\d{4}-\d{2}-\d{2}$/.test(to))) map.set(from, to);
+  }
+  return map;
+}
+
+/** Is `date` one of the series' usual days (before any one-week change)? */
+export function onUsualDay(task: Pick<Task, 'repeat_days' | 'due_date'>, date: string): boolean {
+  const days = repeatDays(task);
+  if (days.length === 0 || !task.due_date || date < task.due_date) return false;
+  return days.includes(isoWeekday(date));
+}
+
+/** If an occurrence was moved to `date`, its usual date; else null. */
+export function movedFrom(task: Pick<Task, 'repeat_days' | 'due_date' | 'moved_dates'>, date: string): string | null {
+  if (!task.moved_dates) return null;
+  for (const [from, to] of movedDates(task)) if (to === date && onUsualDay(task, from)) return from;
+  return null;
+}
+
+/** Does a repeating series have an occurrence on `date`, one-week changes included? */
+function seriesOn(task: Pick<Task, 'repeat_days' | 'due_date' | 'moved_dates'>, date: string): boolean {
+  if (movedFrom(task, date)) return true;
+  return onUsualDay(task, date) && !movedDates(task).has(date);
+}
+
+/**
+ * New moved_dates after moving the occurrence usually on `original` to
+ * `target` (null = skip that week). Moving it back to its usual day undoes it.
+ */
+export function withMovedOccurrence(task: Pick<Task, 'moved_dates'>, original: string, target: string | null): string | null {
+  const map = movedDates(task);
+  if (target === original) map.delete(original);
+  else map.set(original, target ?? '');
+  const list = [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([from, to]) => `${from}>${to}`);
+  return list.length ? list.join(',') : null;
+}
+
+export interface Occurrence {
+  /** The series' usual date for this week's occurrence. */
+  original: string;
+  /** When it really happens: the usual date, a moved date, or null if skipped. */
+  date: string | null;
+}
+
+/**
+ * Occurrences of a repeating series from `from` on, in date order (moved and
+ * skipped ones included, so they can be undone). Up to `count` of them.
+ */
+export function upcomingOccurrences(task: Task, from: string, count: number): Occurrence[] {
+  if (!task.repeat_days || !task.due_date) return [];
+  const moves = movedDates(task);
+  const out: Occurrence[] = [];
+  // Moved here from an earlier usual day (e.g. last Friday's moved to next Tuesday).
+  for (const [orig, to] of moves) if (orig < from && to >= from && onUsualDay(task, orig)) out.push({ original: orig, date: to });
+  const start = task.due_date > from ? task.due_date : from;
+  const [y, m, d] = start.split('-').map(Number);
+  for (let i = 0; i < 400 && out.length < count + 8; i++) {
+    const key = toKey(new Date(y, m - 1, d + i));
+    if (!onUsualDay(task, key)) continue;
+    const to = moves.get(key);
+    if (to === undefined) out.push({ original: key, date: key });
+    else if (to === '' || to >= from) out.push({ original: key, date: to || null });
+  }
+  return out.sort((a, b) => (a.date ?? a.original).localeCompare(b.date ?? b.original)).slice(0, count);
+}
+
+function toKey(dt: Date): string {
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
 /** Does this meeting take place on `date` ('YYYY-MM-DD')? */
 export function occursOn(task: Task, date: string): boolean {
   if (!isMeeting(task) || !task.due_date || task.status === 'cancelled') return false;
-  const days = repeatDays(task);
-  if (days.length === 0) return task.due_date === date;
-  if (task.status === 'done' || date < task.due_date) return false;
-  const [y, m, d] = date.split('-').map(Number);
-  const js = new Date(y, m - 1, d).getDay();
-  return days.includes(js === 0 ? 7 : js);
+  if (repeatDays(task).length === 0) return task.due_date === date;
+  if (task.status === 'done') return false;
+  return seriesOn(task, date);
 }
 
 export function formatMeetingTime(task: Pick<Task, 'start_time' | 'end_time'>): string {
@@ -63,6 +147,14 @@ export function formatRepeat(task: Pick<Task, 'repeat_days'>): string {
   if (days.length === 0) return '';
   if (days.join() === '1,2,3,4,5') return 'Every weekday';
   return `Every ${days.map((d) => DAY_SHORT[d - 1]).join(', ')}`;
+}
+
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** 'YYYY-MM-DD' -> 'Fri 19 Dec' */
+export function formatDayShort(date: string): string {
+  const [, m, d] = date.split('-').map(Number);
+  return `${DAY_SHORT[isoWeekday(date) - 1]} ${d} ${MONTH_SHORT[m - 1]}`;
 }
 
 export const occurrenceKey = (taskId: string, date: string) => `${taskId}@${date}`;
@@ -79,11 +171,9 @@ export function doneDates(task: Pick<Task, 'done_dates'>): Set<string> {
 
 /** Is there an open occurrence of this repeating task due on `date`? */
 export function repeatingTaskDueOn(task: Task, date: string): boolean {
-  if (!isRepeatingTask(task) || !task.due_date || date < task.due_date) return false;
+  if (!isRepeatingTask(task) || !task.due_date) return false;
   if (task.status === 'done' || task.status === 'cancelled' || doneDates(task).has(date)) return false;
-  const [y, m, d] = date.split('-').map(Number);
-  const js = new Date(y, m - 1, d).getDay();
-  return repeatDays(task).includes(js === 0 ? 7 : js);
+  return seriesOn(task, date);
 }
 
 export function formatLead(task: Pick<Task, 'lead_days'>): string {
@@ -98,11 +188,13 @@ export function formatLead(task: Pick<Task, 'lead_days'>): string {
  */
 export function nextOpenOccurrence(task: Task, skip?: (date: string) => boolean): string | null {
   if (!isRepeatingTask(task) || !task.due_date) return null;
-  const [y, m, d] = task.due_date.split('-').map(Number);
+  // A week moved earlier than the series' first date still counts.
+  const earliest = [...movedDates(task).values()].filter((to) => to && to < task.due_date!).sort()[0];
+  const [y, m, d] = (earliest ?? task.due_date).split('-').map(Number);
   for (let i = 0; i < 400; i++) {
-    const dt = new Date(y, m - 1, d + i);
-    const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
-    if (repeatingTaskDueOn(task, key) && !skip?.(key)) return key;
+    const key = toKey(new Date(y, m - 1, d + i));
+    // A week moved on purpose counts even on a day off.
+    if (repeatingTaskDueOn(task, key) && (!skip?.(key) || movedFrom(task, key))) return key;
   }
   return null;
 }

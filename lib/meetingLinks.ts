@@ -43,6 +43,8 @@ function desiredFields(meeting: Task, kind: LinkKind, firstDue: string | null) {
     due_date: repeating ? firstDue : meeting.due_date,
     task_type: 'task',
     repeat_days: meeting.repeat_days ?? null,
+    // One-week moves / skips of the meeting move its follow-ups too.
+    moved_dates: repeating ? meeting.moved_dates ?? null : null,
     // Minutes happen on the day itself; prep can start a day early for weekly meetings.
     lead_days: repeating ? (kind === 'minutes' ? 0 : 1) : null,
     start_date: !repeating && kind === 'minutes' ? meeting.due_date : null,
@@ -84,10 +86,10 @@ export async function syncMeetingLinks(db: SQLiteDatabase, meeting: Task, projec
     if (!existing) {
       await db.runAsync(
         `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds,
-           estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, linked_meeting_id, link_kind)
-         VALUES (?, ?, NULL, ?, ?, 'not_started', ?, ?, 0, ?, 'task', NULL, NULL, ?, ?, ?, ?, ?)`,
+           estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, linked_meeting_id, link_kind, moved_dates)
+         VALUES (?, ?, NULL, ?, ?, 'not_started', ?, ?, 0, ?, 'task', NULL, NULL, ?, ?, ?, ?, ?, ?)`,
         id, want.title, want.project_id, want.due_date, now, now, want.estimate_hours,
-        want.repeat_days, want.start_date, want.lead_days, want.linked_meeting_id, want.link_kind
+        want.repeat_days, want.start_date, want.lead_days, want.linked_meeting_id, want.link_kind, want.moved_dates
       );
       await enqueueSync(db, 'tasks', id, 'upsert');
       changed = true;

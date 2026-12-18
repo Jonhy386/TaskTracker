@@ -1,6 +1,6 @@
 // "Plan my week": fits open work tasks into the week's work capacity, day by
 // day. Pure functions only (no DB), so it's easy to test and reuse.
-import { isMeeting, isRepeatingTask, meetingHours, occurrenceKey, occursOn, repeatingTaskDueOn } from './meetings';
+import { isMeeting, isRepeatingTask, meetingHours, movedDates, movedFrom, occurrenceKey, occursOn, repeatingTaskDueOn } from './meetings';
 import type { Project, ProjectPriority, Task } from './types';
 import { toDateKey, workWeek, type WorkSettings } from './workCalendar';
 
@@ -142,8 +142,9 @@ export function planWeek(opts: {
     const isPast = day.date < todayKey;
     for (const m of meetings) {
       if (!occursOn(m, day.date)) continue;
-      // Repeating meetings don't happen on holidays / days off / weekends.
-      if (m.repeat_days && baseDays[i].reason) continue;
+      // Repeating meetings don't happen on holidays / days off / weekends,
+      // unless that week's meeting was moved to this day on purpose.
+      if (m.repeat_days && baseDays[i].reason && !movedFrom(m, day.date)) continue;
       const key = occurrenceKey(m.id, day.date);
       const off = excluded.has(key);
       const hours = meetingHours(m);
@@ -191,7 +192,7 @@ export function planWeek(opts: {
     if (isRepeatingTask(t)) {
       days.forEach((d, i) => {
         // Like repeating meetings, repeats skip holidays / days off / weekends.
-        if (baseDays[i].reason || !repeatingTaskDueOn(t, d.date)) return;
+        if ((baseDays[i].reason && !movedFrom(t, d.date)) || !repeatingTaskDueOn(t, d.date)) return;
         const start = t.lead_days == null ? weekKey : toDateKey(addDaysTo(d.date, -t.lead_days));
         units.push({ task: t, hours: t.estimate_hours ?? 0, due: d.date, earliest: start, occurrence: d.date });
       });
@@ -311,11 +312,12 @@ export function planWeek(opts: {
  * estimate are left alone. An item whose hours are used up stays, at 0h, so
  * the task doesn't drop out of the plan while it's still open.
  */
-export function withRemainingHours<P extends { days: PlanDay[]; overflow: PlanItem[] }>(
-  plan: P,
+export function withRemainingHours<P extends { days: PlanDay[]; overflow: PlanItem[]; excluded?: string[] }>(
+  saved: P,
   tasks: Task[],
   today: Date = new Date()
 ): P {
+  const plan = withMovedMeetings(saved, tasks);
   const todayKey = toDateKey(today);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const trims = (item: PlanItem): Task | null => {
@@ -355,4 +357,39 @@ export function withRemainingHours<P extends { days: PlanDay[]; overflow: PlanIt
     days: plan.days.map((d) => (d.date < todayKey ? d : { ...d, items: trimList(d.items) })),
     overflow: trimList(plan.overflow),
   };
+}
+
+/**
+ * A saved plan is a snapshot, so a repeating meeting moved or skipped for one
+ * week after saving would still sit on its usual day. This takes it off that
+ * day and puts it on the day it was moved to (if that day is in the plan).
+ */
+export function withMovedMeetings<P extends { days: PlanDay[]; excluded?: string[] }>(plan: P, tasks: Task[]): P {
+  const changed = tasks.filter((t) => isMeeting(t) && t.repeat_days && t.moved_dates);
+  if (changed.length === 0) return plan;
+  const byId = new Map(changed.map((t) => [t.id, t]));
+  const excluded = new Set(plan.excluded ?? []);
+  let touched = false;
+  const days = plan.days.map((day) => {
+    let items = day.items.filter((i) => {
+      const t = i.meeting ? byId.get(i.task_id) : undefined;
+      const gone = !!t && movedDates(t).has(day.date) && !occursOn(t, day.date);
+      if (gone) touched = true;
+      return !gone;
+    });
+    const arriving = changed
+      .filter((t) => movedFrom(t, day.date) && occursOn(t, day.date) && !items.some((i) => i.meeting && i.task_id === t.id))
+      .map((t) => ({
+        task_id: t.id,
+        hours: meetingHours(t),
+        meeting: true,
+        ...(excluded.has(occurrenceKey(t.id, day.date)) ? { excluded: true } : {}),
+      }));
+    if (arriving.length) {
+      touched = true;
+      items = [...arriving, ...items];
+    }
+    return items === day.items ? day : { ...day, items };
+  });
+  return touched ? { ...plan, days } : plan;
 }

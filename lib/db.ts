@@ -10,6 +10,16 @@ const DEFAULT_PROJECTS = [
 ];
 
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
+  await migrateVersions(db);
+  // Columns added without a version bump (safe to run every start, and other
+  // changes can bump the version without clashing).
+  await addMissingColumns(db, 'tasks', {
+    // Repeating meetings/tasks: one-week moves and skips ('orig>new' pairs).
+    moved_dates: 'TEXT',
+  });
+}
+
+async function migrateVersions(db: SQLiteDatabase) {
   const DATABASE_VERSION = 17;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
@@ -243,4 +253,11 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);
+}
+
+async function addMissingColumns(db: SQLiteDatabase, table: string, columns: Record<string, string>) {
+  const existing = new Set((await db.getAllAsync<{ name: string }>(`PRAGMA table_info(${table})`)).map((c) => c.name));
+  for (const [name, type] of Object.entries(columns)) {
+    if (!existing.has(name)) await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${name} ${type};`);
+  }
 }

@@ -210,6 +210,7 @@ alter table week_plans add column if not exists moves jsonb not null default '{}
 alter table tasks add column if not exists start_date date;   -- optional "not before" date
 alter table tasks add column if not exists lead_days int;     -- repeating tasks: can start N days before the due weekday (null = any day that week)
 alter table tasks add column if not exists done_dates text;   -- repeating tasks: occurrences done, 'YYYY-MM-DD,YYYY-MM-DD'
+alter table tasks add column if not exists moved_dates text;  -- repeating meetings/tasks: one-week moves 'orig>new', 'orig>' = skipped (migrations/2026-12-moved-occurrences.sql)
 
 -- See migrations/2026-12-work-times.sql
 -- Work-day times (Dec 2026): when the day starts and the lunch break.
