@@ -239,3 +239,7 @@ alter table ideas drop constraint if exists ideas_effort_check;
 alter table ideas add constraint ideas_effort_check check (effort is null or effort in ('quick_win', 'long_view'));
 alter table ideas add column if not exists priority int;
 alter table user_settings add column if not exists categories text[]; -- seeded by the migration
+
+-- See migrations/2026-12-friday-review.sql (Dec 2026): weekly_objectives,
+-- week_plan_baselines (+ freeze trigger on week_plans), tasks.completed_at
+-- (+ trigger), user_settings.stale_after_days.

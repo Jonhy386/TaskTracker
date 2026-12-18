@@ -1,4 +1,5 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { listStaleTasks } from '../../lib/fridayReview';
 import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -76,7 +77,14 @@ export default function PlanWeekScreen() {
   const { session } = useSession();
   const userId = session?.user.id;
 
+  const params = useLocalSearchParams<{ week?: string }>();
   const [monday, setMonday] = useState(() => startOfWeek(new Date()));
+  // Opened from the Friday review for a given week.
+  useEffect(() => {
+    if (params.week && /^\d{4}-\d{2}-\d{2}$/.test(params.week)) setMonday(startOfWeek(fromDateKey(params.week)));
+  }, [params.week]);
+  // Stale work tasks: dealt with in the Friday review before planning.
+  const [staleCount, setStaleCount] = useState(0);
   const [rules, setRules] = useState<PlanRule[]>(DEFAULT_PLAN_RULES);
   const [defaultRules, setDefaultRules] = useState<PlanRule[]>(DEFAULT_PLAN_RULES);
   const [showRules, setShowRules] = useState(false);
@@ -128,6 +136,7 @@ export default function PlanWeekScreen() {
           loadPlannedElsewhere(userId, toDateKey(week), toDateKey(startOfWeek(new Date()))),
         ]);
         setElsewhere(other);
+        listStaleTasks(db, userId, { tasks: taskRows, projects: projectRows }).then((r) => setStaleCount(r.stale.length));
         loadWorkSettings(userId).then((s) => setBufferMinutes(s.bufferMinutes));
         setTasks(taskRows);
         setProjects(projectRows);
@@ -185,6 +194,23 @@ export default function PlanWeekScreen() {
       setShown({ kind: 'draft', plan });
       showAlert('Could not save', err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Planning a coming week: stale tasks first (Friday review), unless skipped. */
+  function askThenGenerate() {
+    const future = toDateKey(monday) > toDateKey(startOfWeek(new Date()));
+    if (!future || staleCount === 0) {
+      generate();
+      return;
+    }
+    showAlert(
+      `${staleCount} stale task${staleCount === 1 ? '' : 's'} first?`,
+      'Some work tasks have been untouched for a while. Decide on them in the Friday review so the plan starts from a clean list.',
+      [
+        { text: 'Plan anyway', onPress: () => generate() },
+        { text: 'Review them', onPress: () => router.push({ pathname: '/friday-review', params: { week: toDateKey(startOfWeek(new Date())) } }) },
+      ]
+    );
   }
 
   /** Moving by hand is a decision, so it's saved straight away. */
@@ -427,7 +453,7 @@ export default function PlanWeekScreen() {
 
   const actions = (
     <View style={[styles.actions, isDesktop && styles.actionsDesktop]}>
-      <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={() => generate()}>
+      <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={askThenGenerate}>
         <Text style={styles.buttonPrimaryText}>{shown.kind === 'none' ? 'Generate plan' : 'Regenerate'}</Text>
       </Pressable>
       {shown.kind === 'draft' && (
@@ -446,6 +472,14 @@ export default function PlanWeekScreen() {
         </Text>
       )}
       {shown.kind === 'draft' && <Text style={styles.helper}>Not saved yet.</Text>}
+      <Pressable
+        hitSlop={6}
+        onPress={() => router.push({ pathname: '/friday-review', params: { week: toDateKey(startOfWeek(new Date())) } })}
+      >
+        <Text style={[styles.link, { marginTop: 4 }]}>
+          🗒️ Friday review{staleCount > 0 ? ` · ${staleCount} stale task${staleCount === 1 ? '' : 's'} to decide` : ''} →
+        </Text>
+      </Pressable>
     </>
   );
 

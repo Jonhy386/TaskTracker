@@ -15,6 +15,7 @@ type Route =
   | '/tasks'
   | '/ideas'
   | '/plan-week'
+  | '/friday-review'
   | '/calendar'
   | '/reports'
   | '/log-time'
@@ -34,6 +35,7 @@ const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
 ];
 const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Plan my week', icon: '🗓️', route: '/plan-week' },
+  { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
   { label: 'Time Report', icon: '📊', route: '/reports' },
   { label: 'Log Time', icon: '⏱️', route: '/log-time' },
