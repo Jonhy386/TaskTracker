@@ -1,9 +1,9 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useRemoteRefresh } from '../../lib/remoteChanges';
-import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../../lib/meetings";
-import { formatDateDMY } from "../../lib/format";
-import { getCachedWorkSettings } from "../../lib/workSettings";
-import { fromDateKey, isWorkDay, toDateKey } from "../../lib/workCalendar";
+import { useRemoteRefresh } from '../lib/remoteChanges';
+import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../lib/meetings";
+import { formatDateDMY } from "../lib/format";
+import { getCachedWorkSettings } from "../lib/workSettings";
+import { fromDateKey, isWorkDay, toDateKey } from "../lib/workCalendar";
 
 const skipNonWork = (d: string) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d));
 import { useSQLiteContext } from "expo-sqlite";
@@ -18,11 +18,11 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ElapsedTime } from "../../components/ElapsedTime";
-import { SwipeableRow } from "../../components/SwipeableRow";
-import { showAlert } from "../../lib/alert";
-import { formatDuration, formatDueDate, formatHours } from "../../lib/format";
-import { hapticImpact, hapticSuccess, hapticWarning } from "../../lib/haptics";
+import { ElapsedTime } from "../components/ElapsedTime";
+import { SwipeableRow } from "../components/SwipeableRow";
+import { showAlert } from "../lib/alert";
+import { formatDuration, formatDueDate, formatHours } from "../lib/format";
+import { hapticImpact, hapticSuccess, hapticWarning } from "../lib/haptics";
 import {
   deleteTask,
   getRunningSession,
@@ -31,14 +31,14 @@ import {
   markOccurrenceDone,
   markTaskDone,
   stopTimer,
-} from "../../lib/queries";
-import { useThemeColors, type ThemeColors } from "../../lib/theme";
-import type { Project, Task, TaskStatus, TimeSession } from "../../lib/types";
-import { useIsDesktop } from "../../lib/useDesktop";
-import { TaskDetail } from "../task/[id]";
-import { TasksDesktop } from "../../components/desktop/TasksDesktop";
-import { completeTask } from "../../lib/taskActions";
-import { checklistProgress } from "../../lib/checklist";
+} from "../lib/queries";
+import { useThemeColors, type ThemeColors } from "../lib/theme";
+import type { Project, Task, TaskStatus, TimeSession } from "../lib/types";
+import { useIsDesktop } from "../lib/useDesktop";
+import { TaskDetail } from "./task/[id]";
+import { TasksDesktop } from "../components/desktop/TasksDesktop";
+import { completeTask } from "../lib/taskActions";
+import { checklistProgress } from "../lib/checklist";
 
 type StatusFilter = TaskStatus | "waiting" | null;
 

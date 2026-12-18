@@ -9,7 +9,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDime
 import { TaskDetail } from '../../app/task/[id]';
 import { formatDuration, formatHours } from '../../lib/format';
 import { formatMeetingTime, occursOn } from '../../lib/meetings';
-import type { PlanItem } from '../../lib/planner';
+import { withRemainingHours, type PlanItem } from '../../lib/planner';
 import {
   createTask,
   getRunningSession,
@@ -84,7 +84,9 @@ export function TodayDesktop() {
     setTodaySeconds(dayTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setWeekSeconds(weekTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setNewProject((p) => p || projectRows.find((x) => !x.is_closed && x.kind === 'work')?.id || projectRows[0]?.id || '');
-    const plan = session ? await loadWeekPlan(session.user.id, monday) : getCachedWeekPlan(monday);
+    const saved = session ? await loadWeekPlan(session.user.id, monday) : getCachedWeekPlan(monday);
+    // Hours left, not the hours planned when the plan was saved.
+    const plan = saved ? withRemainingHours(saved, all) : null;
     setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting) : null);
   }, [db, session]);
 

@@ -8,11 +8,11 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/plan-week' | '/calendar' | '/reports' | '/log-time' | '/needs-review' | '/settings';
+  route: '/tasks' | '/ideas' | '/calendar' | '/log-time' | '/needs-review' | '/settings';
 }[] = [
-  { label: 'Plan my week', icon: '🗓️', route: '/plan-week' },
+  { label: 'Tasks', icon: '✅', route: '/tasks' },
+  { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Time Report', icon: '📊', route: '/reports' },
   { label: 'Log Time', icon: '⏱️', route: '/log-time' },
   { label: 'Needs Review', icon: '📋', route: '/needs-review' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },

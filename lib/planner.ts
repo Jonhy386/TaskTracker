@@ -301,3 +301,58 @@ export function planWeek(opts: {
     planned,
   };
 }
+
+/**
+ * A saved plan is a snapshot: each task got the hours it had left when the
+ * plan was saved. Time logged since then is taken off here, so the plan shows
+ * what is really left. Past days stay as they were (and time logged on them
+ * was planned there); today and later are trimmed earliest first, then the
+ * overflow. Meetings, repeating tasks, finished tasks and tasks without an
+ * estimate are left alone. An item whose hours are used up stays, at 0h, so
+ * the task doesn't drop out of the plan while it's still open.
+ */
+export function withRemainingHours<P extends { days: PlanDay[]; overflow: PlanItem[] }>(
+  plan: P,
+  tasks: Task[],
+  today: Date = new Date()
+): P {
+  const todayKey = toDateKey(today);
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const trims = (item: PlanItem): Task | null => {
+    if (item.meeting || item.occurrence) return null;
+    const t = byId.get(item.task_id);
+    if (!t || t.estimate_hours == null || isMeeting(t) || isRepeatingTask(t)) return null;
+    if (t.status !== 'not_started' && t.status !== 'in_progress') return null;
+    return t;
+  };
+
+  // Hours planned per task from today on (overflow included).
+  const planned = new Map<string, number>();
+  const future = plan.days.filter((d) => d.date >= todayKey);
+  for (const item of [...future.flatMap((d) => d.items), ...plan.overflow]) {
+    if (!item.excluded && trims(item)) planned.set(item.task_id, (planned.get(item.task_id) ?? 0) + item.hours);
+  }
+  // Hours to take off per task.
+  const cut = new Map<string, number>();
+  for (const [id, hours] of planned) {
+    const extra = round(hours - Math.max(0, remainingHours(byId.get(id)!)));
+    if (extra > 0.001) cut.set(id, extra);
+  }
+  if (cut.size === 0) return plan;
+
+  const trimList = (items: PlanItem[]): PlanItem[] =>
+    items.flatMap((item) => {
+      const c = cut.get(item.task_id);
+      if (!c || item.excluded || !trims(item)) return [item];
+      const take = Math.min(c, item.hours);
+      cut.set(item.task_id, round(c - take));
+      const hours = round(item.hours - take);
+      return [{ ...item, hours: Math.max(0, hours) }];
+    });
+
+  return {
+    ...plan,
+    days: plan.days.map((d) => (d.date < todayKey ? d : { ...d, items: trimList(d.items) })),
+    overflow: trimList(plan.overflow),
+  };
+}

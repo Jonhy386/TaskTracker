@@ -506,17 +506,68 @@ export function registerTools(server, { rest, userId }) {
       const [plan] = await rest('GET', `week_plans?user_id=eq.${uid}&week_start=eq.${monday}&select=*`);
       if (!plan) return { week_start: monday, saved: false, message: 'No saved plan for this week.' };
       const ids = [...new Set([...plan.days.flatMap((x) => x.items.map((i) => i.task_id)), ...plan.overflow.map((i) => i.task_id)])];
-      const tasks = ids.length ? await rest('GET', `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date`) : [];
+      const tasks = ids.length
+        ? await rest(
+            'GET',
+            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days`
+          )
+        : [];
       const byId = new Map(tasks.map((t) => [t.id, t]));
       const named = (i) => ({ ...i, title: byId.get(i.task_id)?.title ?? '(deleted)', status: byId.get(i.task_id)?.status });
+      const live = withRemainingHours(plan, byId, lisbonToday());
       return {
         week_start: monday,
         saved: true,
         updated_at: plan.updated_at,
         rules: plan.rules,
-        days: plan.days.map((x) => ({ ...x, items: x.items.map(named) })),
-        overflow: plan.overflow.map(named),
+        note: 'Hours from today on are what is left of each task (estimate minus time logged), not the hours planned when the plan was saved.',
+        days: live.days.map((x) => ({ ...x, items: x.items.map(named) })),
+        overflow: live.overflow.map(named),
       };
     })
   );
+}
+
+// Today in João's time zone (the Worker runs in UTC).
+function lisbonToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Lisbon' }).format(new Date());
+}
+
+// Same as withRemainingHours in lib/planner.ts: a saved plan is a snapshot, so
+// time logged since saving is taken off today's and later days, earliest first.
+function withRemainingHours(plan, byId, todayKey) {
+  const round = (h) => Math.round(h * 100) / 100;
+  const trims = (item) => {
+    if (item.meeting || item.occurrence) return null;
+    const t = byId.get(item.task_id);
+    if (!t || t.estimate_hours == null || t.task_type === 'meeting' || t.repeat_days) return null;
+    if (t.status !== 'not_started' && t.status !== 'in_progress') return null;
+    return t;
+  };
+  const planned = new Map();
+  for (const item of [...plan.days.filter((d) => d.date >= todayKey).flatMap((d) => d.items), ...plan.overflow]) {
+    if (!item.excluded && trims(item)) planned.set(item.task_id, (planned.get(item.task_id) ?? 0) + item.hours);
+  }
+  const cut = new Map();
+  for (const [id, hours] of planned) {
+    const t = byId.get(id);
+    const left = Math.max(0, round(t.estimate_hours - (t.total_time_seconds ?? 0) / 3600));
+    const extra = round(hours - left);
+    if (extra > 0.001) cut.set(id, extra);
+  }
+  if (cut.size === 0) return plan;
+  const trimList = (items) =>
+    items.flatMap((item) => {
+      const c = cut.get(item.task_id);
+      if (!c || item.excluded || !trims(item)) return [item];
+      const take = Math.min(c, item.hours);
+      cut.set(item.task_id, round(c - take));
+      const hours = round(item.hours - take);
+      return [{ ...item, hours: Math.max(0, hours) }];
+    });
+  return {
+    ...plan,
+    days: plan.days.map((d) => (d.date < todayKey ? d : { ...d, items: trimList(d.items) })),
+    overflow: trimList(plan.overflow),
+  };
 }

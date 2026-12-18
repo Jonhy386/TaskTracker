@@ -1,30 +1,31 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useRemoteRefresh } from '../lib/remoteChanges';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { DragHandle } from '../components/DragHandle';
-import { showAlert } from '../lib/alert';
-import { formatDateDMY, formatHours } from '../lib/format';
+import { DragHandle } from '../../components/DragHandle';
+import { showAlert } from '../../lib/alert';
+import { formatDateDMY, formatHours } from '../../lib/format';
 import {
   DEFAULT_PLAN_RULES,
   PLAN_RULE_LABELS,
   planWeek,
   remainingHours,
+  withRemainingHours,
   type PlanDay,
   type PlanItem,
   type PlanMoves,
   type PlanRule,
   type WeekPlan,
-} from '../lib/planner';
-import { listProjects, listTasks } from '../lib/queries';
-import { useThemeColors, type ThemeColors } from '../lib/theme';
-import type { Project, Task } from '../lib/types';
-import { useSession } from '../lib/useSession';
-import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
-import { formatMeetingTime, isMeeting, isRepeatingTask, occurrenceKey } from '../lib/meetings';
-import { loadWorkSettings } from '../lib/workSettings';
-import { getAutoZoom, useIsDesktop } from '../lib/useDesktop';
+} from '../../lib/planner';
+import { listProjects, listTasks } from '../../lib/queries';
+import { useThemeColors, type ThemeColors } from '../../lib/theme';
+import type { Project, Task } from '../../lib/types';
+import { useSession } from '../../lib/useSession';
+import { fromDateKey, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { formatMeetingTime, isMeeting, isRepeatingTask, occurrenceKey } from '../../lib/meetings';
+import { loadWorkSettings } from '../../lib/workSettings';
+import { getAutoZoom, useIsDesktop } from '../../lib/useDesktop';
 import {
   loadDefaultRules,
   loadPlannedElsewhere,
@@ -32,7 +33,7 @@ import {
   saveDefaultRules,
   saveWeekPlan,
   type SavedWeekPlan,
-} from '../lib/weekPlans';
+} from '../../lib/weekPlans';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const REMOVE_ZONE = 72; // height of the drop zone at the bottom while dragging
@@ -308,8 +309,10 @@ export default function PlanWeekScreen() {
   // A saved plan is a snapshot: tasks cancelled or deleted after saving are
   // left out here (and from the hours) until the plan is regenerated.
   const live = (i: PlanItem) => tasks.length === 0 || (taskMap.has(i.task_id) && taskMap.get(i.task_id)!.status !== 'cancelled');
-  const days: PlanDay[] = shown.kind === 'none' ? [] : shown.plan.days.map((d) => ({ ...d, items: d.items.filter(live) }));
-  const overflow: PlanItem[] = shown.kind === 'none' ? [] : shown.plan.overflow.filter(live);
+  // Time logged since saving is taken off, so it shows the hours really left.
+  const shownPlan = shown.kind === 'saved' ? withRemainingHours(shown.plan, tasks) : shown.kind === 'draft' ? shown.plan : null;
+  const days: PlanDay[] = shownPlan ? shownPlan.days.map((d) => ({ ...d, items: d.items.filter(live) })) : [];
+  const overflow: PlanItem[] = shownPlan ? shownPlan.overflow.filter(live) : [];
   const capacity = days.reduce((s, d) => s + d.capacity, 0);
   const meetingHoursOf = (d: PlanDay) =>
     Math.round(d.items.filter((i) => i.meeting && !i.excluded).reduce((x, i) => x + i.hours, 0) * 100) / 100;

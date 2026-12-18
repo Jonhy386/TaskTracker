@@ -16,6 +16,7 @@ import {
   splitSession,
 } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
+import { NEW_TASK, TaskPicker } from '../components/TaskPicker';
 import { toDateKey } from '../lib/workCalendar';
 import type { Project, Task } from '../lib/types';
 
@@ -116,6 +117,10 @@ export default function SplitTimeScreen() {
   async function handleSave() {
     if (!range || split.error || split.pieces.length < 2) return;
     const chosen = split.pieces.map((p, i) => ({ ...p, a: assignmentAt(i) }));
+    if (chosen.some((p) => p.a.taskId === NEW_TASK)) {
+      showAlert('New task', 'Tap Add to create the task, or Cancel to pick an existing one.');
+      return;
+    }
     if (isGap) {
       for (const p of chosen) {
         const start = p.start.toISOString();
@@ -204,14 +209,15 @@ export default function SplitTimeScreen() {
               </Picker>
             </View>
             {isProject && (
-              <View style={[styles.pickerWrap, styles.taskPicker]}>
-                <Picker selectedValue={a.taskId} onValueChange={(v) => setAssignment(i, { ...a, taskId: v })}>
-                  <Picker.Item label="No task (project only)" value={NO_TASK} />
-                  {tasks.map((t) => (
-                    <Picker.Item key={t.id} label={t.title} value={t.id} />
-                  ))}
-                </Picker>
-              </View>
+              <TaskPicker
+                style={styles.taskPicker}
+                projectId={a.target}
+                tasks={tasks}
+                value={a.taskId}
+                onChange={(v) => setAssignment(i, { ...a, taskId: v })}
+                onCreated={(t) => setAllTasks((list) => [...list, t])}
+                noTaskValue={NO_TASK}
+              />
             )}
           </View>
         );

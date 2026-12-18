@@ -25,6 +25,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
+import { withRemainingHours } from '../../lib/planner';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
@@ -95,7 +96,9 @@ function TodayMobile() {
     setMeetings(visible);
 
     // Tasks: planned today (in plan order), then anything else due today.
-    const plan = session ? await loadWeekPlan(session.user.id, toDateKey(startOfWeek(now))) : getCachedWeekPlan(toDateKey(startOfWeek(now)));
+    const saved = session ? await loadWeekPlan(session.user.id, toDateKey(startOfWeek(now))) : getCachedWeekPlan(toDateKey(startOfWeek(now)));
+    // Hours left (estimate minus time logged), not the hours planned when it was saved.
+    const plan = saved ? withRemainingHours(saved, allTasks, now) : null;
     setHasPlan(!!plan);
     const items = (plan?.days.find((d) => d.date === todayKey)?.items ?? []).filter((i) => !i.meeting);
     const hours = new Map<string, number>();
