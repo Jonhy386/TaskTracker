@@ -57,7 +57,8 @@ export function WeekObjectives(props: {
         const unplanned = plannedIds ? openTasks.filter((t) => !plannedIds.has(t.id)).length : 0;
         let state: { text: string; color: string };
         if (o.status === 'achieved' || (prog.total > 0 && prog.done === prog.total)) state = { text: '✓ Done', color: '#059669' };
-        else if (o.status === 'not_achieved') state = { text: '✗ Not achieved', color: c.danger };
+        else if (o.status === 'blocked') state = { text: '🔴 Blocked', color: c.danger };
+        else if (o.status === 'in_progress') state = { text: '🟡 In progress', color: '#D97706' };
         else if (prog.total === 0) state = { text: 'No linked tasks', color: c.textMuted };
         else if (unplanned > 0) state = { text: `⚠ Slipping: ${unplanned} open task${unplanned === 1 ? '' : 's'} not in this week's plan`, color: '#D97706' };
         else state = { text: plannedIds ? 'On track' : 'No plan yet', color: plannedIds ? '#059669' : c.textMuted };

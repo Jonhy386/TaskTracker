@@ -12,7 +12,8 @@ import { supabase } from './supabase';
 import type { Project, Task } from './types';
 import { fromDateKey, startOfWeek, toDateKey } from './workCalendar';
 
-export type ObjectiveStatus = 'achieved' | 'not_achieved';
+/** Friday review colour: green = done, yellow = in progress with a reason, red = blocked / not started. */
+export type ObjectiveStatus = 'achieved' | 'in_progress' | 'blocked';
 
 export interface WeeklyObjective {
   id: string;
@@ -145,43 +146,7 @@ export function objectiveProgress(o: WeeklyObjective, tasksById: Map<string, Tas
   return { done, total };
 }
 
-// ---------- email text ----------
-
-/**
- * Body of the Friday email: checkpoint of `weekStart`'s objectives, then the
- * objectives of the next two weeks. Same text as the connector's get_plan_email.
- */
-export function planEmailText(
-  weekStart: string,
-  objectives: WeeklyObjective[],
-  projectName: (id: string | null) => string | null,
-  phaseName: (id: string | null | undefined) => string | null = () => null
-): string {
-  const label = (o: WeeklyObjective) => {
-    const p = projectName(o.project_id);
-    const ph = phaseName(o.phase_id);
-    return `${p ? `[${p}] ` : ''}${o.title}${ph ? ` (phase: ${ph})` : ''}`;
-  };
-  const forWeek = (w: string) => sortObjectives(objectives.filter((o) => o.week_start === w));
-  const lines: string[] = [];
-  lines.push(`Checkpoint: week of ${shortDate(weekStart)}`);
-  const past = forWeek(weekStart);
-  if (!past.length) lines.push('- No objectives were set for this week.');
-  for (const o of past) {
-    if (o.status === 'achieved') lines.push(`- ${label(o)}: achieved`);
-    else if (o.status === 'not_achieved') lines.push(`- ${label(o)}: not achieved${o.reason?.trim() ? `. Reason: ${o.reason.trim()}` : ''}`);
-    else lines.push(`- ${label(o)}: (not reviewed yet)`);
-  }
-  lines.push('');
-  lines.push('Plan for the next two weeks');
-  for (const w of [addDaysKey(weekStart, 7), addDaysKey(weekStart, 14)]) {
-    lines.push(`Week of ${shortDate(w)}`);
-    const list = forWeek(w);
-    if (!list.length) lines.push('- (no objectives yet)');
-    for (const o of list) lines.push(`- ${label(o)}`);
-  }
-  return lines.join('\n');
-}
+// The email text lives in lib/planEmail.ts.
 
 // ---------- frozen plan vs done ----------
 
