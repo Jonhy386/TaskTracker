@@ -210,7 +210,7 @@ export default function DashboardScreen() {
   } else if (data.capacity === 0) {
     next = { text: 'No work days this week. Enjoy the break', action: 'Settings', to: '/settings', tone: 'ok' };
   } else if (behind > 1) {
-    next = { text: `${formatHours(behind)} behind pace this week`, action: 'Log time', to: '/log-time', tone: 'info' };
+    next = { text: `${formatHours(behind)} behind pace this week`, action: 'Fill in time', to: '/reports', tone: 'info' };
   } else {
     next = { text: "You're on track this week", action: 'See plan', to: '/plan-week', tone: 'ok' };
   }

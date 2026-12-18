@@ -36,6 +36,7 @@ import { getAutoZoom } from '../../lib/useDesktop';
 import { SIDEBAR_WIDTH } from '../DesktopSidebar';
 import { PausedTimers } from '../PausedTimers';
 import { ShowPersonalToggle } from '../ShowPersonalToggle';
+import { UntaskedTime } from '../UntaskedTime';
 import { TaskRow } from './TaskRow';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -139,9 +140,9 @@ export function TodayDesktop() {
   const q = pick.trim().toLowerCase();
   const pickRank = (t: Task) =>
     (plannedIds.has(t.id) ? 0 : 4) + (t.status === 'in_progress' ? 0 : 2) + (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
-  // Personal tasks only when shown, or when searched for by name.
-  const pickList = (q ? allOpen : open)
-    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
+  // Pick a task: work tasks only.
+  const pickList = allOpen
+    .filter((t) => t.id !== running?.task_id && !isPersonal(t) && (!q || t.title.toLowerCase().includes(q)))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 7);
 
@@ -280,7 +281,7 @@ export function TodayDesktop() {
             {!running && <View style={s.chips}>
               <Text style={s.muted}>Or a whole project:</Text>
               {projects
-                .filter((p) => !p.is_closed && (showPersonal || p.kind !== 'personal'))
+                .filter((p) => !p.is_closed && p.kind !== 'personal')
                 .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
                 .map((p) => (
                   <Pressable
@@ -295,14 +296,11 @@ export function TodayDesktop() {
                     <Text style={s.chipText}>{p.name}</Text>
                   </Pressable>
                 ))}
-              {projects.some((p) => !p.is_closed && p.kind === 'personal') && (
-                <Pressable style={s.chip} onPress={() => setShowPersonal((v) => !v)}>
-                  <Text style={[s.chipText, { color: c.link }]}>{showPersonal ? 'Hide personal' : 'Personal…'}</Text>
-                </Pressable>
-              )}
             </View>}
           </View>
         )}
+
+        <UntaskedTime />
 
         {paused.length > 0 && (
           <View style={[s.card, { paddingVertical: 10 }]}>
