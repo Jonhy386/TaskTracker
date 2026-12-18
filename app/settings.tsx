@@ -1,3 +1,4 @@
+import { DEFAULT_STALE_DAYS, loadStaleDays, saveStaleDays } from "../lib/fridayReview";
 import { useSQLiteContext } from "expo-sqlite";
 import { reconcileMeetingLinks } from "../lib/meetingLinks";
 import { useRemoteRefresh } from '../lib/remoteChanges';
@@ -83,6 +84,8 @@ export default function SettingsScreen() {
     String(getCachedWorkSettings().hoursPerDay),
   );
   const [bufferText, setBufferText] = useState(String(getCachedWorkSettings().bufferMinutes));
+  const [staleDays, setStaleDays] = useState(DEFAULT_STALE_DAYS);
+  const [staleText, setStaleText] = useState(String(DEFAULT_STALE_DAYS));
   const [showDayOffPicker, setShowDayOffPicker] = useState(false);
   const [timesText, setTimesText] = useState(() => timesToText(getCachedWorkSettings()));
   const [tab, setTab] = useState<"schedule" | "projects" | "general">(
@@ -104,6 +107,9 @@ export default function SettingsScreen() {
       setHoursText(String(ws.hoursPerDay));
       setBufferText(String(ws.bufferMinutes));
       setTimesText(timesToText(ws));
+      const sd = await loadStaleDays(session.user.id);
+      setStaleDays(sd);
+      setStaleText(String(sd));
     }
   }, [db, session]);
 
@@ -141,6 +147,24 @@ export default function SettingsScreen() {
     }
     setBufferText(String(m));
     if (m !== work.bufferMinutes) updateWork({ ...work, bufferMinutes: m });
+  }
+
+  /** Friday review: days untouched before a work task counts as stale. */
+  async function handleStaleBlur() {
+    const d = Math.round(Number(staleText.trim().replace(",", ".")));
+    if (!Number.isFinite(d) || d < 1 || d > 365) {
+      setStaleText(String(staleDays));
+      showAlert("Invalid number", "Enter days, e.g. 14");
+      return;
+    }
+    setStaleText(String(d));
+    if (d === staleDays || !session) return;
+    setStaleDays(d);
+    try {
+      await saveStaleDays(session.user.id, d);
+    } catch (err) {
+      showAlert("Could not save", err instanceof Error ? err.message : String(err));
+    }
   }
 
   /** Day start + lunch: empty lunch fields = no lunch break. */
@@ -401,6 +425,19 @@ export default function SettingsScreen() {
           />
           <Text style={styles.helperText}>
             Kept free each work day for unplanned work. Plan my week won't fill it automatically; you can still plan into it by hand.
+          </Text>
+
+          <Text style={styles.fieldLabel}>Stale after (days)</Text>
+          <TextInput
+            style={[styles.input, styles.hoursInput]}
+            value={staleText}
+            onChangeText={setStaleText}
+            onBlur={handleStaleBlur}
+            onSubmitEditing={handleStaleBlur}
+            keyboardType="number-pad"
+          />
+          <Text style={styles.helperText}>
+            Friday review: a work task untouched for this long, with no due date or one already passed, shows up as stale.
           </Text>
 
           <View style={{ flexDirection: "row", gap: 12 }}>

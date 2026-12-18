@@ -111,6 +111,7 @@ export default function RootLayout() {
           <Stack.Screen name="estimates" options={{ title: 'Estimates vs actual' }} />
           <Stack.Screen name="classify" options={{ title: 'Unclassified tasks' }} />
           <Stack.Screen name="categories" options={{ title: 'Categories' }} />
+          <Stack.Screen name="friday-review" options={{ title: 'Friday review' }} />
           <Stack.Screen
             name="edit-session"
             options={{ title: 'Time Entry', presentation: 'modal' }}

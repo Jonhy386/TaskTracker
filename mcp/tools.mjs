@@ -825,9 +825,362 @@ export function registerTools(server, { rest, userId }) {
       };
     })
   );
+
+  // ---------- Friday review: weekly objectives, frozen plan vs done, stale tasks ----------
+  // Same logic as lib/fridayReview.ts. Objectives are free-standing for a week (Monday),
+  // optionally linked to a project and to tasks; status/reason are written in the Friday review.
+  const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  const OBJ_STATUSES = ['achieved', 'not_achieved'];
+
+  async function objectivesBetween(fromWeek, toWeek) {
+    const uid = await userId();
+    const rows = await rest(
+      'GET',
+      `weekly_objectives?user_id=eq.${uid}&week_start=gte.${fromWeek}&week_start=lte.${toWeek}&select=*&order=week_start,sort,created_at`
+    );
+    return rows.map(({ user_id, ...o }) => ({ ...o, task_ids: o.task_ids ?? [] }));
+  }
+  async function showObjectives(list) {
+    const ids = [...new Set(list.flatMap((o) => o.task_ids))];
+    const [projects, tasks] = await Promise.all([
+      listProjects(),
+      ids.length ? rest('GET', `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status`) : [],
+    ]);
+    const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    return list.map(({ user_id, ...o }) => {
+      const linked = o.task_ids.map((id) => byId.get(id) ?? { id, title: '(deleted task)', status: null });
+      const counted = linked.filter((t) => t.status && t.status !== 'cancelled');
+      return {
+        ...o,
+        project: names[o.project_id] ?? null,
+        tasks: linked,
+        progress: { done: counted.filter((t) => t.status === 'done').length, total: counted.length },
+      };
+    });
+  }
+  async function checkTaskIds(ids) {
+    if (!ids?.length) return [];
+    const uniq = [...new Set(ids)];
+    const found = await rest('GET', `tasks?id=in.(${uniq.map(enc).join(',')})&user_id=eq.${await userId()}&select=id`);
+    const missing = uniq.filter((id) => !found.some((t) => t.id === id));
+    if (missing.length) throw new Error(`No task with id ${missing.join(', ')}`);
+    return uniq;
+  }
+
+  server.registerTool(
+    'list_objectives',
+    {
+      description:
+        "List João's weekly objectives (set in the app's Friday review), with their project, linked tasks, progress (linked tasks done of total, cancelled not counted), and the Friday review status ('achieved' / 'not_achieved' / null = not reviewed) and reason. Default: this week and the next two.",
+      inputSchema: {
+        week_start: dateSchema.optional().describe('Any date in the first week (YYYY-MM-DD); default today'),
+        weeks: z.number().int().min(1).max(8).optional().describe('How many weeks from there (default 3)'),
+      },
+      annotations: readOnly,
+    },
+    safe(async ({ week_start, weeks = 3 }) => {
+      const from = mondayOf(week_start ?? lisbonToday());
+      return { from_week: from, weeks, objectives: await showObjectives(await objectivesBetween(from, addDays(from, 7 * (weeks - 1)))) };
+    })
+  );
+
+  server.registerTool(
+    'create_objective',
+    {
+      description:
+        'Add a weekly objective (e.g. "Close the traceability issue") for a week. Objectives are what the Friday plan email talks about, not single tasks. Optionally link it to a project and to tasks (ids from list_tasks).',
+      inputSchema: {
+        week_start: dateSchema.describe('Any date in the week (YYYY-MM-DD)'),
+        title: z.string().min(1).max(200),
+        project: z.string().optional().describe('Project id, name, alias or workspace folder'),
+        task_ids: z.array(z.string()).optional(),
+      },
+      annotations: write,
+    },
+    safe(async ({ week_start, title, project, task_ids }) => {
+      const uid = await userId();
+      const p = project ? await resolveProject(project) : null;
+      const now = nowIso();
+      const [row] = await rest('POST', 'weekly_objectives', {
+        id: uuid(),
+        user_id: uid,
+        week_start: mondayOf(week_start),
+        title: title.trim(),
+        project_id: p?.id ?? null,
+        task_ids: await checkTaskIds(task_ids),
+        sort: Date.now() % 1_000_000_000,
+        created_by: 'claude',
+        created_at: now,
+        updated_at: now,
+      });
+      return (await showObjectives([row]))[0];
+    })
+  );
+
+  server.registerTool(
+    'update_objective',
+    {
+      description:
+        "Change a weekly objective: title, week, project, linked tasks, or its Friday review result (status 'achieved' / 'not_achieved' / null, and the reason when not achieved, which goes in the email). Objectives can't be deleted from here (João can in the app).",
+      inputSchema: {
+        id: z.string(),
+        title: z.string().min(1).max(200).optional(),
+        week_start: dateSchema.optional().describe('Move it to the week of this date'),
+        project: z.string().nullable().optional().describe('Project id/name/alias, or null to unlink'),
+        task_ids: z.array(z.string()).optional().describe('Replaces the whole list of linked tasks'),
+        add_task_ids: z.array(z.string()).optional(),
+        remove_task_ids: z.array(z.string()).optional(),
+        status: z.enum(OBJ_STATUSES).nullable().optional(),
+        reason: z.string().max(500).nullable().optional(),
+      },
+      annotations: write,
+    },
+    safe(async ({ id, title, week_start, project, task_ids, add_task_ids, remove_task_ids, status, reason }) => {
+      const current = await getOne('weekly_objectives', id);
+      const patch = {};
+      if (title !== undefined) patch.title = title.trim();
+      if (week_start !== undefined) patch.week_start = mondayOf(week_start);
+      if (project !== undefined) patch.project_id = project === null ? null : (await resolveProject(project)).id;
+      if (task_ids !== undefined || add_task_ids || remove_task_ids) {
+        let list = task_ids ?? current.task_ids ?? [];
+        list = [...list, ...(add_task_ids ?? [])].filter((x) => !(remove_task_ids ?? []).includes(x));
+        patch.task_ids = await checkTaskIds(list);
+      }
+      if (status !== undefined) patch.status = status;
+      if (reason !== undefined) patch.reason = reason?.trim() || null;
+      if (status === 'achieved' && reason === undefined) patch.reason = null;
+      const [row] = await rest('PATCH', `weekly_objectives?id=eq.${enc(id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
+      return (await showObjectives([row]))[0];
+    })
+  );
+
+  // Same as planEmailText in lib/fridayReview.ts.
+  async function planEmail(week) {
+    const list = await objectivesBetween(week, addDays(week, 14));
+    const names = Object.fromEntries((await listProjects()).map((p) => [p.id, p.name]));
+    const label = (o) => (names[o.project_id] ? `[${names[o.project_id]}] ${o.title}` : o.title);
+    const short = (k) => `${k.slice(8, 10)}/${k.slice(5, 7)}`;
+    const lines = [`Checkpoint: week of ${short(week)}`];
+    const past = list.filter((o) => o.week_start === week);
+    if (!past.length) lines.push('- No objectives were set for this week.');
+    for (const o of past) {
+      if (o.status === 'achieved') lines.push(`- ${label(o)}: achieved`);
+      else if (o.status === 'not_achieved') lines.push(`- ${label(o)}: not achieved${o.reason?.trim() ? `. Reason: ${o.reason.trim()}` : ''}`);
+      else lines.push(`- ${label(o)}: (not reviewed yet)`);
+    }
+    lines.push('', 'Plan for the next two weeks');
+    for (const w of [addDays(week, 7), addDays(week, 14)]) {
+      lines.push(`Week of ${short(w)}`);
+      const next = list.filter((o) => o.week_start === w);
+      if (!next.length) lines.push('- (no objectives yet)');
+      for (const o of next) lines.push(`- ${label(o)}`);
+    }
+    return lines.join('\n');
+  }
+
+  server.registerTool(
+    'get_plan_email',
+    {
+      description:
+        "The Friday plan email body, as the app's Friday review builds it: checkpoint of the week's objectives (achieved or not, with the reason), then the objectives for the next two weeks. Plain text for João to paste into his work email; nothing is sent.",
+      inputSchema: { week_start: dateSchema.optional().describe('Any date in the week being reviewed; default this week') },
+      annotations: readOnly,
+    },
+    safe(async ({ week_start }) => {
+      const week = mondayOf(week_start ?? lisbonToday());
+      return { week_start: week, text: await planEmail(week) };
+    })
+  );
+
+  server.registerTool(
+    'get_plan_vs_done',
+    {
+      description:
+        "Compare a week's frozen plan (the baseline: the plan as it stood when the week started, or as first saved if made during the week) with what was really done: planned and done, planned and not done, done but not planned (work tasks finished that week). Meetings are left out. Includes hours planned and logged that week per task.",
+      inputSchema: { week_start: dateSchema.optional().describe('Any date in the week; default this week') },
+      annotations: readOnly,
+    },
+    safe(async ({ week_start }) => {
+      const uid = await userId();
+      const week = mondayOf(week_start ?? lisbonToday());
+      const [base] = await rest('GET', `week_plan_baselines?user_id=eq.${uid}&week_start=eq.${week}&select=*`);
+      if (!base) return { week_start: week, baseline: false, message: 'No plan was saved for this week, so there is nothing to compare.' };
+      const fromIso = lisbonMidnightIso(week);
+      const toIso = lisbonMidnightIso(addDays(week, 7));
+      const planned = new Map();
+      for (const item of [...base.days.flatMap((d) => d.items ?? []), ...(base.overflow ?? [])]) {
+        if (item.meeting || item.excluded) continue;
+        const p = planned.get(item.task_id) ?? { hours: 0, occurrences: [] };
+        p.hours += item.hours;
+        if (item.occurrence) p.occurrences.push(item.occurrence);
+        planned.set(item.task_id, p);
+      }
+      const ids = [...planned.keys()];
+      const [plannedTasks, finished, sessions, projects] = await Promise.all([
+        ids.length ? rest('GET', `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,project_id,task_type,repeat_days,done_dates,completed_at`) : [],
+        rest('GET', `tasks?user_id=eq.${uid}&completed_at=gte.${enc(fromIso)}&completed_at=lt.${enc(toIso)}&select=id,title,status,project_id,task_type,repeat_days,done_dates,completed_at`),
+        rest('GET', `time_sessions?user_id=eq.${uid}&start_time=gte.${enc(fromIso)}&start_time=lt.${enc(toIso)}&task_id=not.is.null&select=task_id,duration_seconds`),
+        listProjects(),
+      ]);
+      const proj = new Map(projects.map((p) => [p.id, p]));
+      const byId = new Map([...plannedTasks, ...finished].map((t) => [t.id, t]));
+      const logged = new Map();
+      for (const s of sessions) logged.set(s.task_id, (logged.get(s.task_id) ?? 0) + (s.duration_seconds ?? 0));
+      const round = (h) => Math.round(h * 100) / 100;
+      const row = (id, hours) => {
+        const t = byId.get(id);
+        return { task_id: id, title: t?.title ?? '(deleted task)', project: proj.get(t?.project_id)?.name ?? null, status: t?.status ?? null, planned_hours: round(hours), logged_hours: round((logged.get(id) ?? 0) / 3600) };
+      };
+      const out = { planned_and_done: [], planned_not_done: [], done_not_planned: [] };
+      for (const [id, p] of planned) {
+        const t = byId.get(id);
+        if (t?.task_type === 'meeting') continue;
+        let done;
+        if (t?.repeat_days && p.occurrences.length) {
+          const ticked = new Set(String(t.done_dates ?? '').split(',').map((x) => x.trim()).filter(Boolean));
+          done = p.occurrences.every((d) => ticked.has(d));
+        } else done = !!t?.completed_at && new Date(t.completed_at) < new Date(toIso);
+        (done ? out.planned_and_done : out.planned_not_done).push(row(id, p.hours));
+      }
+      for (const t of finished) {
+        if (planned.has(t.id) || t.task_type === 'meeting' || proj.get(t.project_id)?.kind === 'personal') continue;
+        out.done_not_planned.push(row(t.id, 0));
+      }
+      return {
+        week_start: week,
+        baseline: true,
+        frozen_at: base.frozen_at,
+        summary: `${out.planned_and_done.length} of ${out.planned_and_done.length + out.planned_not_done.length} planned tasks done; ${out.done_not_planned.length} done but not planned`,
+        ...out,
+      };
+    })
+  );
+
+  async function staleTasks() {
+    const uid = await userId();
+    const [settings] = await rest('GET', `user_settings?user_id=eq.${uid}&select=stale_after_days`);
+    const days = settings?.stale_after_days ?? 14;
+    const today = lisbonToday();
+    const thisWeek = mondayOf(today);
+    const cutoff = Date.now() - days * 86_400_000;
+    const cutoffIso = new Date(cutoff).toISOString();
+    const [projects, open, plans] = await Promise.all([
+      listProjects(),
+      rest('GET', `tasks?user_id=eq.${uid}&status=in.(not_started,in_progress)&task_type=eq.task&repeat_days=is.null&created_at=lt.${enc(cutoffIso)}&updated_at=lt.${enc(cutoffIso)}&select=*`),
+      rest('GET', `week_plans?user_id=eq.${uid}&week_start=gte.${thisWeek}&select=days`),
+    ]);
+    const work = new Map(projects.filter((p) => p.kind !== 'personal' && !p.is_closed).map((p) => [p.id, p]));
+    const plannedIds = new Set(plans.flatMap((p) => p.days.flatMap((d) => d.items.filter((i) => !i.excluded && !i.meeting).map((i) => i.task_id))));
+    const candidates = open.filter(
+      (t) =>
+        work.has(t.project_id) &&
+        !(t.due_date && t.due_date >= today) &&
+        !(t.pinned_week && t.pinned_week >= thisWeek) &&
+        !(t.waiting_on && t.waiting_until && t.waiting_until >= today) &&
+        !plannedIds.has(t.id)
+    );
+    const sessions = candidates.length
+      ? await rest('GET', `time_sessions?task_id=in.(${candidates.map((t) => enc(t.id)).join(',')})&select=task_id,start_time,end_time`)
+      : [];
+    const lastSession = new Map();
+    for (const s of sessions) {
+      const at = s.end_time ?? s.start_time;
+      if (!lastSession.has(s.task_id) || new Date(at) > new Date(lastSession.get(s.task_id))) lastSession.set(s.task_id, at);
+    }
+    const stale = candidates
+      .map((t) => {
+        const s = lastSession.get(t.id);
+        const lastTouched = s && new Date(s) > new Date(t.updated_at) ? s : t.updated_at;
+        return { t, lastTouched };
+      })
+      .filter(({ lastTouched }) => new Date(lastTouched).getTime() <= cutoff)
+      .sort((a, b) => new Date(a.lastTouched) - new Date(b.lastTouched))
+      .map(({ t, lastTouched }) => ({
+        id: t.id,
+        title: t.title,
+        project: work.get(t.project_id)?.name ?? null,
+        status: t.status,
+        due_date: t.due_date,
+        created_at: t.created_at,
+        last_touched: lastTouched,
+        days_untouched: Math.floor((Date.now() - new Date(lastTouched).getTime()) / 86_400_000),
+      }));
+    return { stale_after_days: days, stale };
+  }
+
+  server.registerTool(
+    'list_stale_tasks',
+    {
+      description:
+        "Stale tasks, as in the app's Friday review: open tasks in work projects (never personal), created and last touched (changed or time logged) more than stale_after_days ago (default 14), with no due date or one already passed. Left out: meetings, repeating tasks, tasks pinned to this week or later, waiting on someone with a future date, and tasks in a saved plan of this week or later. João decides on each with review_stale_task, ideally before planning next week.",
+      inputSchema: {},
+      annotations: readOnly,
+    },
+    safe(async () => staleTasks())
+  );
+
+  server.registerTool(
+    'review_stale_task',
+    {
+      description:
+        "Record João's decision on a stale task: 'keep' (stays as is; its clock restarts), 'plan_next_week' (pinned to next week), 'due_date' (give it a date, pass due_date), or 'drop' (cancelled). To break it down, create the smaller tasks with create_task and then drop or keep this one.",
+      inputSchema: {
+        task_id: z.string(),
+        decision: z.enum(['keep', 'plan_next_week', 'due_date', 'drop']),
+        due_date: dateSchema.optional().describe("Needed for 'due_date'"),
+      },
+      annotations: write,
+    },
+    safe(async ({ task_id, decision, due_date }) => {
+      const t = await getOne('tasks', task_id);
+      const patch = {};
+      if (decision === 'plan_next_week') patch.pinned_week = addDays(mondayOf(lisbonToday()), 7);
+      if (decision === 'drop') patch.status = 'cancelled';
+      if (decision === 'due_date') {
+        if (!due_date) throw new Error("Pass due_date (YYYY-MM-DD) with decision 'due_date'.");
+        patch.due_date = due_date;
+      }
+      const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
+      return { decision, task: { id: row.id, title: row.title, status: row.status, due_date: row.due_date, pinned_week: row.pinned_week }, was: { status: t.status, due_date: t.due_date } };
+    })
+  );
+
+  server.registerTool(
+    'set_stale_threshold',
+    {
+      description: 'Set after how many days untouched a work task counts as stale in the Friday review (default 14).',
+      inputSchema: { days: z.number().int().min(1).max(365) },
+      annotations: write,
+    },
+    safe(async ({ days }) => {
+      const uid = await userId();
+      const rows = await rest('PATCH', `user_settings?user_id=eq.${uid}`, { stale_after_days: days, updated_at: nowIso() });
+      if (!rows?.length) await rest('POST', 'user_settings', { user_id: uid, stale_after_days: days });
+      return { stale_after_days: days };
+    })
+  );
 }
 
 // Today in João's time zone (the Worker runs in UTC).
+
+// Monday of the week containing a 'YYYY-MM-DD' date.
+function mondayOf(key) {
+  const d = new Date(key + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+function addDays(key, n) {
+  const d = new Date(key + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+// Midnight in Lisbon of a 'YYYY-MM-DD' day, as an ISO instant.
+function lisbonMidnightIso(key) {
+  const utc = new Date(key + 'T00:00:00Z');
+  const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Lisbon', hour: '2-digit', hour12: false }).format(utc)) % 24;
+  return new Date(utc.getTime() - hour * 3_600_000).toISOString();
+}
 function lisbonToday() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Lisbon' }).format(new Date());
 }
