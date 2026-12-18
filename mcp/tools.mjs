@@ -3,6 +3,7 @@
 // no deleting; anything Claude creates is tagged created_by = 'claude'; ideas become
 // tasks only after João approves.
 import { z } from 'zod';
+import { planEmailHtml, planEmailText } from './planEmail.mjs';
 
 // Supabase REST helpers using the service key. userId: optional fixed user id.
 export function createDb({ url, key, userId: fixedUserId }) {
@@ -875,7 +876,7 @@ export function registerTools(server, { rest, userId }) {
   // Same logic as lib/fridayReview.ts. Objectives are free-standing for a week (Monday),
   // optionally linked to a project and to tasks; status/reason are written in the Friday review.
   const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-  const OBJ_STATUSES = ['achieved', 'not_achieved'];
+  const OBJ_STATUSES = ['achieved', 'in_progress', 'blocked'];
 
   async function objectivesBetween(fromWeek, toWeek) {
     const uid = await userId();
@@ -921,7 +922,7 @@ export function registerTools(server, { rest, userId }) {
     'list_objectives',
     {
       description:
-        "List João's weekly objectives (set in the app's Friday review), with their project, linked tasks, progress (linked tasks done of total, cancelled not counted), and the Friday review status ('achieved' / 'not_achieved' / null = not reviewed) and reason. Default: this week and the next two.",
+        "List João's weekly objectives (set in the app's Friday review), with their project, linked tasks, progress (linked tasks done of total, cancelled not counted), and the Friday review colour (status 'achieved' = green / 'in_progress' = yellow, under way with a reason / 'blocked' = red, blocked or not started / null = not reviewed) and reason. Default: this week and the next two.",
       inputSchema: {
         week_start: dateSchema.optional().describe('Any date in the first week (YYYY-MM-DD); default today'),
         weeks: z.number().int().min(1).max(8).optional().describe('How many weeks from there (default 3)'),
@@ -975,7 +976,7 @@ export function registerTools(server, { rest, userId }) {
     'update_objective',
     {
       description:
-        "Change a weekly objective: title, week, project, linked tasks, or its Friday review result (status 'achieved' / 'not_achieved' / null, and the reason when not achieved, which goes in the email). Objectives can't be deleted from here (João can in the app).",
+        "Change a weekly objective: title, week, project, linked tasks, or its Friday review colour (status 'achieved' = green, 'in_progress' = yellow, 'blocked' = red, or null) and the reason for yellow/red, which goes in the email. Objectives can't be deleted from here (João can in the app).",
       inputSchema: {
         id: z.string(),
         title: z.string().min(1).max(200).optional(),
@@ -1009,42 +1010,49 @@ export function registerTools(server, { rest, userId }) {
     })
   );
 
-  // Same as planEmailText in lib/fridayReview.ts.
-  async function planEmail(week) {
-    const list = await objectivesBetween(week, addDays(week, 14));
-    const names = Object.fromEntries((await listProjects()).map((p) => [p.id, p.name]));
-    const phaseNames = Object.fromEntries((await rest('GET', `project_phases?user_id=eq.${await userId()}&select=id,name`)).map((p) => [p.id, p.name]));
-    const label = (o) => `${names[o.project_id] ? `[${names[o.project_id]}] ` : ''}${o.title}${phaseNames[o.phase_id] ? ` (phase: ${phaseNames[o.phase_id]})` : ''}`;
-    const short = (k) => `${k.slice(8, 10)}/${k.slice(5, 7)}`;
-    const lines = [`Checkpoint: week of ${short(week)}`];
-    const past = list.filter((o) => o.week_start === week);
-    if (!past.length) lines.push('- No objectives were set for this week.');
-    for (const o of past) {
-      if (o.status === 'achieved') lines.push(`- ${label(o)}: achieved`);
-      else if (o.status === 'not_achieved') lines.push(`- ${label(o)}: not achieved${o.reason?.trim() ? `. Reason: ${o.reason.trim()}` : ''}`);
-      else lines.push(`- ${label(o)}: (not reviewed yet)`);
-    }
-    lines.push('', 'Plan for the next two weeks');
-    for (const w of [addDays(week, 7), addDays(week, 14)]) {
-      lines.push(`Week of ${short(w)}`);
-      const next = list.filter((o) => o.week_start === w);
-      if (!next.length) lines.push('- (no objectives yet)');
-      for (const o of next) lines.push(`- ${label(o)}`);
-    }
-    return lines.join('\n');
+  // Builds the input for lib/planEmail.ts (shared as ./planEmail.mjs).
+  async function planEmailInput(week) {
+    const uid = await userId();
+    const nextWeeks = [addDays(week, 7), addDays(week, 14)];
+    const [list, projects, phases, plans] = await Promise.all([
+      objectivesBetween(week, addDays(week, 14)),
+      listProjects(),
+      rest('GET', `project_phases?user_id=eq.${uid}&select=id,name`),
+      rest('GET', `week_plans?user_id=eq.${uid}&week_start=in.(${nextWeeks.join(',')})&select=week_start,days`),
+    ]);
+    const ids = [...new Set(plans.flatMap((p) => p.days.flatMap((d) => d.items.map((i) => i.task_id))))];
+    const tasks = ids.length
+      ? await rest('GET', `tasks?id=in.(${ids.map(enc).join(',')})&select=id,project_id,category,task_type,link_kind`)
+      : [];
+    const proj = new Map(projects.map((p) => [p.id, p]));
+    const phaseNames = Object.fromEntries(phases.map((p) => [p.id, p.name]));
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    return {
+      weekStart: week,
+      objectives: list,
+      plans: Object.fromEntries(plans.map((p) => [p.week_start, p.days])),
+      projectName: (id) => (id ? proj.get(id)?.name ?? null : null),
+      phaseName: (id) => (id ? phaseNames[id] ?? null : null),
+      isWorkProject: (id) => proj.get(id)?.kind !== 'personal',
+      task: (id) => {
+        const t = byId.get(id);
+        return t ? { project_id: t.project_id, category: effectiveCategory(t), meeting: t.task_type === 'meeting' } : undefined;
+      },
+    };
   }
 
   server.registerTool(
     'get_plan_email',
     {
       description:
-        "The Friday plan email body, as the app's Friday review builds it: checkpoint of the week's objectives (achieved or not, with the reason), then the objectives for the next two weeks. Plain text for João to paste into his work email; nothing is sent.",
+        "The Friday plan email body in Portuguese, as the app's Friday review builds it: 'Plano da semana N' with each objective lit 🟢 done / 🟡 in progress / 🔴 blocked (plus the reason), then the objectives for the next 2 weeks by ISO week number, then a Monday-Friday highlight per day for those 2 weeks from the saved week plans (project + type of work, e.g. 'AQS testes'). text uses emoji for the colours; html uses Outlook highlights. Nothing is sent.",
       inputSchema: { week_start: dateSchema.optional().describe('Any date in the week being reviewed; default this week') },
       annotations: readOnly,
     },
     safe(async ({ week_start }) => {
       const week = mondayOf(week_start ?? lisbonToday());
-      return { week_start: week, text: await planEmail(week) };
+      const input = await planEmailInput(week);
+      return { week_start: week, text: planEmailText(input), html: planEmailHtml(input) };
     })
   );
 

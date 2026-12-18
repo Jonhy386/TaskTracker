@@ -247,3 +247,4 @@ alter table user_settings add column if not exists categories text[]; -- seeded 
 -- See migrations/2026-12-project-management.sql (Dec 2026): projects.managed,
 -- projects.next_action_task_id, project_phases, tasks.phase_id,
 -- weekly_objectives.phase_id.
+-- See migrations/2026-12-objective-colors.sql: objective status is achieved / in_progress / blocked.

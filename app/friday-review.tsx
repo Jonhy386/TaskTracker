@@ -22,7 +22,6 @@ import {
   loadObjectives,
   loggedSecondsByTask,
   objectiveProgress,
-  planEmailText,
   shortDate,
   updateObjective,
   weekOf,
@@ -32,6 +31,10 @@ import {
   type WeeklyObjective,
 } from '../lib/fridayReview';
 import { isMeeting } from '../lib/meetings';
+import { effectiveCategory } from '../lib/categories';
+import { STATUS_LABEL_PT, planEmailHtml, planEmailText, type PlanEmailInput } from '../lib/planEmail';
+import { loadWeekPlan } from '../lib/weekPlans';
+import type { PlanDay } from '../lib/planner';
 import {
   NEXT_ACTION_PROBLEM_TEXT,
   isManaged,
@@ -77,6 +80,8 @@ export default function FridayReviewScreen() {
   const [editing, setEditing] = useState<string | null>(null); // objective id or 'new:<week>'
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
+  // Saved plans of the next two weeks (daily overview in the email).
+  const [nextPlans, setNextPlans] = useState<Record<string, PlanDay[] | undefined>>({});
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
   const [pickingNext, setPickingNext] = useState<string | null>(null);
@@ -101,6 +106,10 @@ export default function FridayReviewScreen() {
     setPhases(phaseRows);
     setSettings(ws);
     setObjectives(objs);
+    const nextWeeks = [addDaysKey(week, 7), addDaysKey(week, 14)];
+    Promise.all(nextWeeks.map((w) => loadWeekPlan(userId, w).catch(() => null))).then((plans) =>
+      setNextPlans(Object.fromEntries(nextWeeks.map((w, i) => [w, plans[i]?.days])))
+    );
     setReasons(Object.fromEntries(objs.map((o) => [o.id, o.reason ?? ''])));
     setStale(staleRes.stale);
     setStaleDays(staleRes.days);
@@ -129,7 +138,22 @@ export default function FridayReviewScreen() {
 
   const phasesById = useMemo(() => new Map(phases.map((p) => [p.id, p])), [phases]);
   const phaseName = (id: string | null | undefined) => (id ? phasesById.get(id)?.name ?? null : null);
-  const emailText = useMemo(() => planEmailText(week, objectives, projectName, phaseName), [week, objectives, projectsById, phasesById]); // eslint-disable-line react-hooks/exhaustive-deps
+  const emailInput = useMemo<PlanEmailInput>(
+    () => ({
+      weekStart: week,
+      objectives,
+      plans: nextPlans,
+      projectName,
+      phaseName,
+      isWorkProject: (id) => projectsById.get(id)?.kind !== 'personal',
+      task: (id) => {
+        const t = tasksById.get(id);
+        return t ? { project_id: t.project_id, category: effectiveCategory(t), meeting: isMeeting(t) } : undefined;
+      },
+    }),
+    [week, objectives, nextPlans, projectsById, phasesById, tasksById] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const emailText = useMemo(() => planEmailText(emailInput), [emailInput]);
   const managed = useMemo(() => projects.filter((p) => p.kind === 'work' && isManaged(p)), [projects]);
   const statuses = useMemo(() => phaseStatuses({ phases, tasks, projects, settings }), [phases, tasks, projects, settings]);
 
@@ -158,7 +182,7 @@ export default function FridayReviewScreen() {
   }
 
   // ---------- objectives ----------
-  function setStatus(o: WeeklyObjective, status: 'achieved' | 'not_achieved') {
+  function setStatus(o: WeeklyObjective, status: 'achieved' | 'in_progress' | 'blocked') {
     const next = o.status === status ? null : status;
     setObjectives((list) => list.map((x) => (x.id === o.id ? { ...x, status: next } : x)));
     run(() => updateObjective(userId!, o.id, { status: next, ...(next === 'achieved' ? { reason: null } : {}) }));
@@ -190,7 +214,18 @@ export default function FridayReviewScreen() {
   async function copyEmail() {
     if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
       try {
-        await navigator.clipboard.writeText(emailText);
+        const ClipboardItemCtor = (globalThis as { ClipboardItem?: new (items: Record<string, Blob>) => unknown }).ClipboardItem;
+        if (ClipboardItemCtor && navigator.clipboard.write) {
+          // Rich copy: objectives keep their green / yellow / red highlight in Outlook.
+          await navigator.clipboard.write([
+            new ClipboardItemCtor({
+              'text/html': new Blob([planEmailHtml(emailInput)], { type: 'text/html' }),
+              'text/plain': new Blob([emailText], { type: 'text/plain' }),
+            }) as ClipboardItem,
+          ]);
+        } else {
+          await navigator.clipboard.writeText(emailText);
+        }
         setCopied(true);
         setTimeout(() => setCopied(false), 2000);
         return;
@@ -241,14 +276,15 @@ export default function FridayReviewScreen() {
         {review && (
           <>
             <View style={styles.chips}>
-              <Pressable style={[styles.chip, o.status === 'achieved' && styles.chipGood]} onPress={() => setStatus(o, 'achieved')}>
-                <Text style={[styles.chipText, o.status === 'achieved' && styles.chipOnText]}>✓ Achieved</Text>
-              </Pressable>
-              <Pressable style={[styles.chip, o.status === 'not_achieved' && styles.chipBad]} onPress={() => setStatus(o, 'not_achieved')}>
-                <Text style={[styles.chipText, o.status === 'not_achieved' && styles.chipOnText]}>✗ Not achieved</Text>
-              </Pressable>
+              {(['achieved', 'in_progress', 'blocked'] as const).map((st) => (
+                <Pressable key={st} style={[styles.chip, o.status === st && styles[st]]} onPress={() => setStatus(o, st)}>
+                  <Text style={[styles.chipText, o.status === st && (st === 'in_progress' ? styles.chipOnTextDark : styles.chipOnText)]}>
+                    {st === 'achieved' ? '🟢' : st === 'in_progress' ? '🟡' : '🔴'} {STATUS_LABEL_PT[st]}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
-            {o.status === 'not_achieved' && (
+            {(o.status === 'in_progress' || o.status === 'blocked') && (
               <>
                 <TextInput
                   style={[styles.input, { marginTop: 8 }]}
@@ -256,7 +292,7 @@ export default function FridayReviewScreen() {
                   onChangeText={(v) => setReasons((r) => ({ ...r, [o.id]: v }))}
                   onBlur={() => saveReason(o)}
                   onSubmitEditing={() => saveReason(o)}
-                  placeholder="Why not? (goes in the email)"
+                  placeholder={o.status === 'blocked' ? 'What is blocking it? (goes in the email)' : 'Why not finished? (goes in the email)'}
                   placeholderTextColor={c.textMuted}
                 />
                 <Pressable hitSlop={6} onPress={() => carryOver(o)} style={{ marginTop: 8 }}>
@@ -483,7 +519,7 @@ export default function FridayReviewScreen() {
 
       {/* 3. Checkpoint */}
       <Text style={styles.step}>3 · Checkpoint: week of {shortDate(week)}</Text>
-      <Text style={styles.helper}>Mark each objective achieved or not, and say why when it wasn't.</Text>
+      <Text style={styles.helper}>Light each objective: 🟢 done, 🟡 in progress (say why it isn't finished), 🔴 blocked or not started (say what blocks it).</Text>
       {renderWeekObjectives(week, true)}
 
       <Pressable style={styles.compareHeader} onPress={() => setShowCompare((v) => !v)}>
@@ -523,7 +559,7 @@ export default function FridayReviewScreen() {
 
       {/* 5. Email */}
       <Text style={styles.step}>5 · Email text</Text>
-      <Text style={styles.helper}>Copy it into your email to your boss. The app doesn't send it.</Text>
+      <Text style={styles.helper}>In Portuguese, ready for your email. Copying keeps the green / yellow / red highlights when you paste into Outlook. The daily part comes from the saved plans of the next two weeks. The app doesn't send it.</Text>
       <View style={styles.emailBox}>
         <Text selectable style={styles.emailText}>
           {emailText}
@@ -687,8 +723,10 @@ function createStyles(c: ThemeColors) {
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
     chip: { borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
     chipOn: { backgroundColor: c.accent, borderColor: c.accent },
-    chipGood: { backgroundColor: '#059669', borderColor: '#059669' },
-    chipBad: { backgroundColor: c.danger, borderColor: c.danger },
+    achieved: { backgroundColor: '#059669', borderColor: '#059669' },
+    in_progress: { backgroundColor: '#FACC15', borderColor: '#FACC15' },
+    blocked: { backgroundColor: c.danger, borderColor: c.danger },
+    chipOnTextDark: { color: '#111111', fontWeight: '600' },
     chipText: { fontSize: 13, color: c.text },
     chipOnText: { color: '#ffffff', fontWeight: '600' },
     link: { fontSize: 13, color: c.link, fontWeight: '500' },
