@@ -111,3 +111,15 @@ export function nextOpenOccurrence(task: Task, skip?: (date: string) => boolean)
 export function effectiveDue(task: Task, skip?: (date: string) => boolean): string | null {
   return isRepeatingTask(task) ? nextOpenOccurrence(task, skip) : task.due_date;
 }
+
+/**
+ * Personal projects don't use due dates (no deadlines for life stuff). Meetings
+ * and repeating tasks still need one (it's their date / first date), and so do
+ * meeting follow-ups.
+ */
+export function dueDateAllowed(
+  task: Pick<Task, 'task_type' | 'repeat_days'> & { linked_meeting_id?: string | null },
+  projectKind: string | undefined
+): boolean {
+  return projectKind !== 'personal' || task.task_type === 'meeting' || !!task.repeat_days || !!task.linked_meeting_id;
+}

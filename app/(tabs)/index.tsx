@@ -5,13 +5,12 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ElapsedTime } from '../../components/ElapsedTime';
-import { formatDuration, formatHours } from '../../lib/format';
+import { formatHours } from '../../lib/format';
 import { hapticImpact } from '../../lib/haptics';
 import {
   getRunningSession,
   getTask,
-  getTotalsForDateRange,
-  listIdeas,
+  isMeetingLogged,
   listPausedSessions,
   pauseTimer,
   type PausedTimer,
@@ -23,86 +22,100 @@ import {
   stopTimer,
 } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
-import type { Idea, Project, Task, TimeSession } from '../../lib/types';
-import type { PlanItem } from '../../lib/planner';
+import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { effectiveDue, formatMeetingTime, occursOn } from '../../lib/meetings';
+import { effectiveDue, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
 
-function toDateString(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
 // Desktop gets its own layout (one working list + side panel); see
-// components/desktop/TodayDesktop.tsx. The phone layout below is unchanged.
+// components/desktop/TodayDesktop.tsx.
 export default function TodayScreen() {
   const isDesktop = useIsDesktop();
   return isDesktop ? <TodayDesktop /> : <TodayMobile />;
 }
 
+const isFinished = (t: Task) => t.status === 'done' || t.status === 'cancelled';
+
+// Phone Today: kept deliberately simple. What's running now, and one
+// "Up next" list (today's meetings, then planned and due tasks) with ▶ to start.
 function TodayMobile() {
   const db = useSQLiteContext();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  // Desktop: two columns (day on the left, ideas on the right), no floating buttons.
-  const isDesktop = useIsDesktop();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const [tasksToday, setTasksToday] = useState<Task[]>([]);
+  const { session } = useSession();
   const [projects, setProjects] = useState<Project[]>([]);
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [runningTaskTitle, setRunningTaskTitle] = useState<string | null>(null);
-  const [recentIdeas, setRecentIdeas] = useState<Idea[]>([]);
-  const [weekSeconds, setWeekSeconds] = useState(0);
-  const [plannedToday, setPlannedToday] = useState<{ item: PlanItem; task: Task | null }[] | null>(null);
-  const { session } = useSession();
+  const [paused, setPaused] = useState<PausedTimer[]>([]);
+  const [meetings, setMeetings] = useState<Task[]>([]);
+  const [upNext, setUpNext] = useState<Task[]>([]);
+  const [plannedHours, setPlannedHours] = useState<Map<string, number>>(new Map());
+  const [hasPlan, setHasPlan] = useState(true);
+  const [doneCount, setDoneCount] = useState(0);
+  const [chase, setChase] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
-  const [meetingsToday, setMeetingsToday] = useState<Task[]>([]);
-  const [paused, setPaused] = useState<PausedTimer[]>([]);
 
   const reload = useCallback(async () => {
     const now = new Date();
-    const today = toDateString(now);
-    const weekAgo = toDateString(new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000));
-    const [pendingTasks, projectRows, runningSession, ideas, weekTotals] = await Promise.all([
+    const todayKey = toDateKey(now);
+    const [pendingTasks, projectRows, runningSession, allTasks, pausedRows] = await Promise.all([
       listPendingTasksWithDueDate(db),
       listProjects(db),
       getRunningSession(db),
-      listIdeas(db),
-      getTotalsForDateRange(db, weekAgo, today),
+      listTasks(db),
+      listPausedSessions(db),
     ]);
-    setPaused(await listPausedSessions(db));
-    setTasksToday(pendingTasks.filter((t) => t.task_type !== 'meeting' && effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === today));
     setProjects(projectRows);
     setRunning(runningSession);
-    setRecentIdeas(ideas.slice(0, 5));
-    setWeekSeconds(weekTotals.reduce((sum, row) => sum + (row.total_seconds ?? 0), 0));
+    setPaused(pausedRows);
     setRunningTaskTitle(
       runningSession?.task_id ? (await getTask(db, runningSession.task_id))?.title ?? null : null
     );
-    const weekKey = toDateKey(startOfWeek(now));
-    const todayKey = toDateKey(now);
-    const plan = session ? await loadWeekPlan(session.user.id, weekKey) : getCachedWeekPlan(weekKey);
-    const day = plan?.days.find((d) => d.date === todayKey);
-    const allTasks = await listTasks(db);
-    setMeetingsToday(
-      allTasks
-        .filter((t) => occursOn(t, todayKey))
-        .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''))
+
+    // Meetings: hide the ones that are over and already logged.
+    const nowHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const todays = allTasks
+      .filter((t) => occursOn(t, todayKey))
+      .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
+    const visible: Task[] = [];
+    for (const m of todays) {
+      const over = !!m.end_time && m.end_time <= nowHm;
+      if (!over || !(await isMeetingLogged(db, m.id, todayKey))) visible.push(m);
+    }
+    setMeetings(visible);
+
+    // Tasks: planned today (in plan order), then anything else due today.
+    const plan = session ? await loadWeekPlan(session.user.id, toDateKey(startOfWeek(now))) : getCachedWeekPlan(toDateKey(startOfWeek(now)));
+    setHasPlan(!!plan);
+    const items = (plan?.days.find((d) => d.date === todayKey)?.items ?? []).filter((i) => !i.meeting);
+    const hours = new Map<string, number>();
+    for (const i of items) hours.set(i.task_id, (hours.get(i.task_id) ?? 0) + i.hours);
+    const byId = new Map(allTasks.map((t) => [t.id, t]));
+    const planned = [...hours.keys()].map((id) => byId.get(id)).filter((t): t is Task => !!t);
+    const due = pendingTasks.filter(
+      (t) =>
+        t.task_type !== 'meeting' &&
+        !hours.has(t.id) &&
+        effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === todayKey
     );
-    setPlannedToday(
-      plan ? await Promise.all((day?.items ?? []).filter((i) => !i.meeting).map(async (item) => ({ item, task: await getTask(db, item.task_id) }))) : null
+    setPlannedHours(hours);
+    setDoneCount(planned.filter(isFinished).length);
+    // Blocked on someone else: not "up next"; once its date comes, it's to chase.
+    setUpNext([...planned.filter((t) => !isFinished(t)), ...due].filter((t) => !t.waiting_on));
+    setChase(
+      allTasks
+        .filter((t) => !isFinished(t) && !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
+        .sort((a, b) => (a.waiting_until ?? '').localeCompare(b.waiting_until ?? ''))
     );
   }, [db, session]);
 
@@ -115,7 +128,6 @@ function TodayMobile() {
   );
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
-  const activeProjectCount = projects.filter((p) => !p.is_closed).length;
 
   async function openPicker() {
     const all = await listTasks(db);
@@ -138,18 +150,6 @@ function TodayMobile() {
     reload();
   }
 
-  // Planned today first, then in progress, then work before personal, then the rest.
-  const plannedIds = new Set((plannedToday ?? []).map((p) => p.item.task_id));
-  const pickRank = (t: Task) =>
-    (plannedIds.has(t.id) ? 0 : 4) +
-    (t.status === 'in_progress' ? 0 : 2) +
-    (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
-  const q = pickSearch.trim().toLowerCase();
-  const pickList = openTasks
-    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
-    .sort((a, b) => pickRank(a) - pickRank(b))
-    .slice(0, 8);
-
   async function handleStop() {
     if (running) {
       hapticImpact();
@@ -158,96 +158,73 @@ function TodayMobile() {
     }
   }
 
-  function handlePromote(idea: Idea) {
-    router.push({
-      pathname: '/new-task',
-      params: {
-        prefillTitle: encodeURIComponent(idea.title),
-        prefillDescription: encodeURIComponent(idea.body),
-        prefillProjectId: idea.project_id ?? '',
-        ideaId: idea.id,
-      },
-    });
-  }
+  // Up next first, then in progress, then work before personal, then the rest.
+  const upNextIds = new Set(upNext.map((t) => t.id));
+  const pickRank = (t: Task) =>
+    (upNextIds.has(t.id) ? 0 : 4) +
+    (t.status === 'in_progress' ? 0 : 2) +
+    (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
+  const q = pickSearch.trim().toLowerCase();
+  const pickList = openTasks
+    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
+    .sort((a, b) => pickRank(a) - pickRank(b))
+    .slice(0, 8);
+
+  const nothingLeft = meetings.length === 0 && upNext.length === 0;
 
   return (
     <View style={styles.flex}>
-      <ScrollView style={styles.container} contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}>
-        <View style={isDesktop ? styles.colMain : styles.col}>
-        <View style={styles.statRow}>
-          <View style={styles.statTile}>
-            <View style={[styles.statAccent, { backgroundColor: c.link }]} />
-            <Text style={styles.statValue}>{tasksToday.length}</Text>
-            <Text style={styles.statLabel}>Due today</Text>
-          </View>
-          <View style={styles.statTile}>
-            <View style={[styles.statAccent, { backgroundColor: '#34D399' }]} />
-            <Text style={styles.statValue}>{weekSeconds > 0 ? formatDuration(weekSeconds) : '0m'}</Text>
-            <Text style={styles.statLabel}>This week</Text>
-          </View>
-          <View style={styles.statTile}>
-            <View style={[styles.statAccent, { backgroundColor: '#A78BFA' }]} />
-            <Text style={styles.statValue}>{activeProjectCount}</Text>
-            <Text style={styles.statLabel}>Active projects</Text>
-          </View>
-        </View>
-
-        <View style={styles.runningCard}>
+      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <View style={[styles.nowCard, running && styles.nowCardActive]}>
           {running ? (
             <>
-              <View style={styles.runningInfo}>
-                <Text style={styles.runningLabel}>
+              <View style={styles.nowInfo}>
+                <Text style={styles.nowLabel}>Now</Text>
+                <Text style={styles.nowTitle} numberOfLines={2}>
                   {runningTaskTitle ?? projectById.get(running.project_id)?.name ?? 'Timer'}
                 </Text>
-                <ElapsedTime startTime={running.start_time} style={styles.runningTime} />
+                <ElapsedTime startTime={running.start_time} style={styles.nowTime} />
               </View>
-              {/* Switch: pick another task; this one pauses and comes back on Stop. */}
-              <Pressable
-                style={[styles.pauseButton, picking && styles.cancelButton]}
-                onPress={() => (picking ? setPicking(false) : openPicker())}
-              >
-                <Text style={styles.pauseButtonText}>{picking ? 'Cancel' : '⇄'}</Text>
-              </Pressable>
-              <Pressable
-                style={styles.pauseButton}
-                onPress={async () => {
-                  hapticImpact();
-                  await pauseTimer(db);
-                  reload();
-                }}
-              >
-                <Text style={styles.pauseButtonText}>⏸</Text>
-              </Pressable>
-              <Pressable style={styles.stopButton} onPress={handleStop}>
-                <Text style={styles.stopButtonText}>Stop</Text>
-              </Pressable>
+              <View style={styles.nowButtons}>
+                {/* Switch: pick another task; this one pauses and comes back on Stop. */}
+                <Pressable
+                  style={[styles.ghostButton, picking && styles.ghostButtonOn]}
+                  onPress={() => (picking ? setPicking(false) : openPicker())}
+                >
+                  <Text style={styles.ghostButtonText}>{picking ? 'Cancel' : 'Switch'}</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.ghostButton}
+                  onPress={async () => {
+                    hapticImpact();
+                    await pauseTimer(db);
+                    reload();
+                  }}
+                >
+                  <Text style={styles.ghostButtonText}>Pause</Text>
+                </Pressable>
+                <Pressable style={styles.stopButton} onPress={handleStop}>
+                  <Text style={styles.stopButtonText}>Stop</Text>
+                </Pressable>
+              </View>
             </>
           ) : (
             <>
-              <View style={styles.runningIconCircle}>
-                <Text style={styles.runningIconText}>⏱</Text>
-              </View>
-              <View style={styles.runningInfo}>
-                <Text style={styles.runningLabel}>Running Timer</Text>
-                <Text style={styles.emptyText}>Nothing running right now.</Text>
+              <View style={styles.nowInfo}>
+                <Text style={styles.nowLabel}>Now</Text>
+                <Text style={styles.nowIdle}>Nothing running</Text>
               </View>
               <Pressable
-                style={[styles.startButton, picking && styles.cancelButton]}
+                style={[styles.startButton, picking && styles.ghostButtonOn]}
                 onPress={() => (picking ? setPicking(false) : openPicker())}
               >
-                <Text style={[styles.startButtonText, picking && styles.cancelButtonText]}>
-                  {picking ? 'Cancel' : 'Start'}
+                <Text style={[styles.startButtonText, picking && { color: c.text }]}>
+                  {picking ? 'Cancel' : 'Pick a task'}
                 </Text>
               </Pressable>
             </>
           )}
         </View>
-
-        {paused.length > 0 && (
-          <View style={styles.pausedCard}>
-            <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
-          </View>
-        )}
 
         {picking && (
           <View style={styles.picker}>
@@ -273,7 +250,7 @@ function TodayMobile() {
                       </Text>
                       <Text style={styles.rowMeta}>
                         {project?.name ?? ''}
-                        {plannedIds.has(t.id) ? ' · planned today' : t.status === 'in_progress' ? ' · in progress' : ''}
+                        {upNextIds.has(t.id) ? ' · today' : t.status === 'in_progress' ? ' · in progress' : ''}
                       </Text>
                     </View>
                     <Text style={styles.pickerPlay}>▶</Text>
@@ -296,124 +273,93 @@ function TodayMobile() {
           </View>
         )}
 
-        {meetingsToday.length > 0 && (
-          <>
-            <Text style={styles.sectionTitle}>Meetings Today</Text>
-            {meetingsToday.map((m) => {
+        {paused.length > 0 && (
+          <View style={styles.pausedCard}>
+            <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
+          </View>
+        )}
+
+        {chase.length > 0 && (
+          <View style={styles.chaseCard}>
+            <Text style={styles.chaseTitle}>⏳ Time to chase</Text>
+            {chase.map((t) => (
+              <Pressable key={t.id} style={styles.chaseRow} onPress={() => router.push(`/task/${t.id}`)}>
+                <Text style={styles.rowTitle} numberOfLines={1}>
+                  {t.waiting_on}
+                </Text>
+                <Text style={styles.rowMeta} numberOfLines={1}>
+                  {t.title} · {projectById.get(t.project_id)?.name ?? ''}
+                  {t.waiting_until && t.waiting_until < toDateKey(new Date()) ? ' · late' : ' · due today'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
+        <View style={styles.sectionTitleRow}>
+          <Text style={styles.sectionTitle}>Up next</Text>
+          <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
+            <Text style={styles.linkText}>Plan week ›</Text>
+          </Pressable>
+        </View>
+
+        {nothingLeft ? (
+          <Text style={styles.emptyText}>
+            {hasPlan ? 'Nothing left for today.' : 'No plan for this week yet. Use “Pick a task” to start anything.'}
+          </Text>
+        ) : (
+          <View style={styles.list}>
+            {meetings.map((m) => {
               const project = projectById.get(m.project_id);
               return (
                 <Pressable key={m.id} style={styles.row} onPress={() => router.push(`/task/${m.id}`)}>
-                  <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                  <Text style={[styles.timeCol, styles.timeText]}>{m.start_time ?? '—'}</Text>
                   <View style={styles.rowInfo}>
-                    <Text style={styles.rowTitle}>{m.title}</Text>
-                    <Text style={styles.rowMeta}>
-                      🗓 {formatMeetingTime(m)} · {project?.name ?? ''}
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {m.title}
+                    </Text>
+                    <Text style={styles.rowMeta} numberOfLines={1}>
+                      Meeting · {project?.name ?? ''}
                     </Text>
                   </View>
                   <MeetingLogButton task={m} date={toDateKey(new Date())} onLogged={reload} />
                 </Pressable>
               );
             })}
-          </>
-        )}
-
-        <View style={styles.sectionTitleRow}>
-          <Text style={styles.sectionTitle}>Planned Today</Text>
-          <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
-            <Text style={{ color: c.link, fontSize: 13 }}>Plan my week</Text>
-          </Pressable>
-        </View>
-        {plannedToday === null ? (
-          <Text style={styles.emptyText}>No plan for this week yet.</Text>
-        ) : plannedToday.length === 0 ? (
-          <Text style={styles.emptyText}>Nothing planned today.</Text>
-        ) : (
-          plannedToday.map(({ item, task }, idx) => {
-            const project = task ? projectById.get(task.project_id) : undefined;
-            const finished = task?.status === 'done' || task?.status === 'cancelled';
-            return (
-              <Pressable
-                key={item.task_id + idx}
-                style={styles.row}
-                onPress={() => task && router.push(`/task/${task.id}`)}
-              >
-                <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
-                <View style={styles.rowInfo}>
-                  <Text style={[styles.rowTitle, finished && { textDecorationLine: 'line-through', color: c.textMuted }]}>
-                    {task?.title ?? 'Deleted task'}
-                  </Text>
-                  <Text style={styles.rowMeta}>{project?.name ?? ''}</Text>
-                </View>
-                <Text style={styles.rowMeta}>{formatHours(item.hours)}</Text>
-              </Pressable>
-            );
-          })
-        )}
-
-        {tasksToday.length > 0 && (
-          <>
-            <Text style={styles.sectionTitle}>Due Today</Text>
-            {tasksToday.map((task) => {
+            {upNext.map((task) => {
               const project = projectById.get(task.project_id);
+              const hours = plannedHours.get(task.id);
+              const isRunning = running?.task_id === task.id;
               return (
-                <Pressable
-                  key={task.id}
-                  style={styles.row}
-                  onPress={() => router.push(`/task/${task.id}`)}
-                >
-                  <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
-                  <View style={styles.rowInfo}>
-                    <Text style={styles.rowTitle}>{task.title}</Text>
-                    <Text style={styles.rowMeta}>{project?.name ?? 'Unknown project'}</Text>
+                <Pressable key={task.id} style={styles.row} onPress={() => router.push(`/task/${task.id}`)}>
+                  <View style={styles.timeCol}>
+                    <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
                   </View>
-                  {task.total_time_seconds > 0 && (
-                    <Text style={styles.rowMeta}>{formatDuration(task.total_time_seconds)}</Text>
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.rowTitle} numberOfLines={1}>
+                      {task.title}
+                    </Text>
+                    <Text style={styles.rowMeta} numberOfLines={1}>
+                      {project?.name ?? ''}
+                      {hours != null ? ` · ${formatHours(hours)}` : ' · due today'}
+                    </Text>
+                  </View>
+                  {isRunning ? (
+                    <Text style={styles.runningTag}>Running</Text>
+                  ) : (
+                    <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(task.id)}>
+                      <Text style={styles.playText}>▶</Text>
+                    </Pressable>
                   )}
                 </Pressable>
               );
             })}
-          </>
+          </View>
         )}
 
-        </View>
-        <View style={isDesktop ? styles.colSide : styles.col}>
-        <View style={styles.sectionTitleRow}>
-          <Text style={styles.sectionTitle}>Recent Ideas</Text>
-          <Pressable onPress={() => router.push('/ideas')} style={styles.seeAllRow}>
-            <Text style={styles.seeAllText}>See all</Text>
-            <Text style={styles.seeAllChevron}>›</Text>
-          </Pressable>
-        </View>
-        {recentIdeas.length === 0 ? (
-          <Text style={styles.emptyText}>No ideas saved yet.</Text>
-        ) : (
-          recentIdeas.map((idea) => {
-            const project = idea.project_id ? projectById.get(idea.project_id) : null;
-            return (
-              <View
-                key={idea.id}
-                style={[styles.ideaCard, { borderLeftColor: project?.color ?? c.border }]}
-              >
-                <Pressable onPress={() => router.push('/ideas')}>
-                  <Text style={styles.rowTitle}>{idea.title}</Text>
-                  <Text style={styles.rowMeta} numberOfLines={1}>
-                    {idea.body}
-                  </Text>
-                </Pressable>
-                <View style={styles.ideaFooterRow}>
-                  <Text style={styles.ideaProjectTag}>{project?.name ?? 'No project'}</Text>
-                  <Pressable style={styles.promoteButton} onPress={() => handlePromote(idea)}>
-                    <Text style={styles.promoteButtonText}>Promote to Task</Text>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          })
-        )}
-        </View>
+        {doneCount > 0 && <Text style={styles.doneText}>✓ {doneCount} done today</Text>}
       </ScrollView>
 
-      {!isDesktop && (
       <View style={[styles.fabRow, { bottom: 24 + insets.bottom }]}>
         <Pressable style={styles.fab} onPress={() => router.push('/capture')}>
           <Text style={styles.fabText}>🎤</Text>
@@ -422,7 +368,6 @@ function TodayMobile() {
           <Text style={styles.fabTextBold}>＋</Text>
         </Pressable>
       </View>
-      )}
     </View>
   );
 }
@@ -431,65 +376,38 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     flex: { flex: 1, backgroundColor: c.background },
     container: { flex: 1, backgroundColor: c.background },
-    content: { padding: 16, paddingBottom: 120, gap: 20 },
-    contentDesktop: { flexDirection: 'row', alignItems: 'flex-start', padding: 28, paddingBottom: 48, gap: 28, width: '100%', maxWidth: 1600, alignSelf: 'center' },
-    col: { gap: 20 },
-    colMain: { flex: 3, minWidth: 0, gap: 20 },
-    colSide: { flex: 2, minWidth: 0, gap: 12 },
-    statRow: { flexDirection: 'row', gap: 10 },
-    statTile: {
-      flex: 1,
-      backgroundColor: c.surface,
-      borderRadius: 12,
-      padding: 12,
-      overflow: 'hidden',
-    },
-    statAccent: { position: 'absolute', top: 0, left: 0, right: 0, height: 3 },
-    statValue: { fontSize: 20, fontWeight: '700', color: c.text },
-    statLabel: { fontSize: 11, color: c.textSecondary, marginTop: 4 },
+    content: { padding: 16, paddingBottom: 160, gap: 16 },
     sectionTitle: { fontSize: 15, fontWeight: '600', color: c.text },
-    sectionTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-    seeAllRow: { flexDirection: 'row', alignItems: 'center' },
-    seeAllText: { fontSize: 13, color: c.link },
-    seeAllChevron: { fontSize: 16, color: c.link, marginLeft: 1 },
-    emptyText: { color: c.textMuted, fontSize: 13, marginTop: 2 },
-    runningCard: {
+    sectionTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
+    linkText: { fontSize: 13, color: c.link },
+    emptyText: { color: c.textMuted, fontSize: 13 },
+    doneText: { color: c.textMuted, fontSize: 13, textAlign: 'center' },
+    nowCard: {
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
-      padding: 14,
-      borderRadius: 12,
+      flexWrap: 'wrap',
+      padding: 16,
+      borderRadius: 14,
       backgroundColor: c.surface,
       borderWidth: 1,
       borderColor: c.border,
       gap: 12,
     },
-    runningIconCircle: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      backgroundColor: c.surfaceAlt,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    runningIconText: { fontSize: 15 },
-    runningInfo: { flex: 1 },
-    runningLabel: { fontSize: 14, fontWeight: '600', color: c.text },
-    runningTime: { fontSize: 20, fontWeight: '700', color: c.text, marginTop: 2 },
-    pauseButton: { backgroundColor: c.surfaceAlt, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, marginRight: 8 },
-    pauseButtonText: { color: c.text, fontWeight: '600', fontSize: 14 },
-    pausedCard: { backgroundColor: c.surface, borderRadius: 12, padding: 12 },
-    stopButton: {
-      backgroundColor: c.danger,
-      borderRadius: 8,
-      paddingHorizontal: 16,
-      paddingVertical: 8,
-    },
+    nowCardActive: { borderColor: c.accent },
+    nowInfo: { flex: 1, minWidth: 160 },
+    nowLabel: { fontSize: 11, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.6 },
+    nowTitle: { fontSize: 17, fontWeight: '600', color: c.text, marginTop: 4 },
+    nowIdle: { fontSize: 17, fontWeight: '600', color: c.textSecondary, marginTop: 4 },
+    nowTime: { fontSize: 26, fontWeight: '700', color: c.text, marginTop: 2 },
+    nowButtons: { flexDirection: 'row', gap: 8 },
+    ghostButton: { backgroundColor: c.surfaceAlt, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 9 },
+    ghostButtonOn: { backgroundColor: 'transparent', borderWidth: 1, borderColor: c.border },
+    ghostButtonText: { color: c.text, fontWeight: '600', fontSize: 13 },
+    stopButton: { backgroundColor: c.danger, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 9 },
     stopButtonText: { color: '#fff', fontWeight: '600', fontSize: 13 },
-    startButton: { backgroundColor: c.accent, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 8 },
-    startButtonText: { color: c.accentText, fontWeight: '600', fontSize: 13 },
-    cancelButton: { backgroundColor: 'transparent', borderWidth: 1, borderColor: c.border },
-    cancelButtonText: { color: c.text },
+    startButton: { backgroundColor: c.accent, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 10 },
+    startButtonText: { color: c.accentText, fontWeight: '600', fontSize: 14 },
+    pausedCard: { backgroundColor: c.surface, borderRadius: 12, padding: 12 },
     picker: { backgroundColor: c.surface, borderRadius: 12, padding: 12, gap: 6, borderWidth: 1, borderColor: c.border },
     pickerSearch: {
       backgroundColor: c.surfaceAlt,
@@ -514,45 +432,36 @@ function createStyles(c: ThemeColors) {
       backgroundColor: c.surfaceAlt,
     },
     pickerChipText: { fontSize: 13, lineHeight: 18, color: c.text },
+    chaseCard: { backgroundColor: c.surface, borderRadius: 12, borderWidth: 1, borderColor: c.danger, padding: 12, gap: 8 },
+    chaseTitle: { fontSize: 13, fontWeight: '700', color: c.danger },
+    chaseRow: { paddingVertical: 2 },
+    list: { backgroundColor: c.surface, borderRadius: 12, overflow: 'hidden' },
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      padding: 12,
-      borderRadius: 10,
-      backgroundColor: c.surface,
+      paddingVertical: 12,
+      paddingHorizontal: 12,
       gap: 10,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
     },
+    timeCol: { width: 44, alignItems: 'center' },
+    timeText: { fontSize: 13, fontWeight: '600', color: c.textSecondary, textAlign: 'center' },
     colorDot: { width: 10, height: 10, borderRadius: 5 },
-    rowInfo: { flex: 1 },
+    rowInfo: { flex: 1, minWidth: 0 },
     rowTitle: { fontSize: 15, fontWeight: '600', color: c.text },
     rowMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
-    ideaCard: {
-      backgroundColor: c.surface,
-      borderRadius: 10,
-      borderLeftWidth: 4,
-      padding: 12,
-      gap: 4,
-    },
-    ideaFooterRow: {
-      flexDirection: 'row',
+    runningTag: { fontSize: 12, fontWeight: '600', color: c.link },
+    playButton: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: c.surfaceAlt,
       alignItems: 'center',
-      justifyContent: 'space-between',
-      marginTop: 6,
+      justifyContent: 'center',
     },
-    ideaProjectTag: { fontSize: 11, color: c.textMuted },
-    promoteButton: {
-      backgroundColor: c.accent,
-      borderRadius: 7,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    promoteButtonText: { fontSize: 11, fontWeight: '700', color: c.accentText },
-    fabRow: {
-      position: 'absolute',
-      right: 24,
-      flexDirection: 'column',
-      gap: 12,
-    },
+    playText: { color: c.link, fontSize: 14 },
+    fabRow: { position: 'absolute', right: 24, flexDirection: 'column', gap: 12 },
     fab: {
       width: 52,
       height: 52,

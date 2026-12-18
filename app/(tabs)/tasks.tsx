@@ -3,7 +3,7 @@ import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../../lib/meetings";
 import { formatDateDMY } from "../../lib/format";
 import { getCachedWorkSettings } from "../../lib/workSettings";
-import { fromDateKey, isWorkDay } from "../../lib/workCalendar";
+import { fromDateKey, isWorkDay, toDateKey } from "../../lib/workCalendar";
 
 const skipNonWork = (d: string) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d));
 import { useSQLiteContext } from "expo-sqlite";
@@ -38,9 +38,13 @@ import { useIsDesktop } from "../../lib/useDesktop";
 import { TaskDetail } from "../task/[id]";
 import { TasksDesktop } from "../../components/desktop/TasksDesktop";
 import { completeTask } from "../../lib/taskActions";
+import { checklistProgress } from "../../lib/checklist";
 
-const STATUS_FILTERS: { label: string; value: TaskStatus | null }[] = [
+type StatusFilter = TaskStatus | "waiting" | null;
+
+const STATUS_FILTERS: { label: string; value: StatusFilter }[] = [
   { label: "Active", value: null },
+  { label: "⏳ Waiting", value: "waiting" },
   { label: "Not started", value: "not_started" },
   { label: "In progress", value: "in_progress" },
   { label: "Done", value: "done" },
@@ -64,7 +68,7 @@ function TasksMobile() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<TaskStatus | null>(null);
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(null);
   const [search, setSearch] = useState("");
   // Desktop: the list and the selected task sit side by side.
   const isDesktop = useIsDesktop();
@@ -74,7 +78,7 @@ function TasksMobile() {
     const [taskRows, projectRows, runningSession] = await Promise.all([
       listTasks(db, {
         projectId: projectFilter ?? undefined,
-        status: statusFilter ?? undefined,
+        status: statusFilter && statusFilter !== "waiting" ? statusFilter : undefined,
         search: search || undefined,
       }),
       listProjects(db),
@@ -82,12 +86,16 @@ function TasksMobile() {
     ]);
     // The "Active" filter (no explicit status selected) hides done/cancelled
     // tasks by default; pick "Done" or "Cancelled" above to see them.
+    // "Waiting": everything stuck on someone else, the most overdue first.
+    const open = (t: Task) => t.status !== "done" && t.status !== "cancelled";
     const visibleTasks =
-      statusFilter === null
-        ? taskRows.filter(
-            (t) => t.status !== "done" && t.status !== "cancelled",
-          )
-        : taskRows;
+      statusFilter === "waiting"
+        ? taskRows
+            .filter((t) => open(t) && !!t.waiting_on)
+            .sort((a, b) => (a.waiting_until ?? "9999").localeCompare(b.waiting_until ?? "9999"))
+        : statusFilter === null
+          ? taskRows.filter(open)
+          : taskRows;
     setTasks(visibleTasks);
     setProjects(projectRows);
     setRunning(runningSession);
@@ -279,8 +287,20 @@ function TasksMobile() {
                       : item.total_time_seconds > 0
                         ? ` · ${formatDuration(item.total_time_seconds)}`
                         : ""}
+                    {checklistProgress(item) ? ` · ☑ ${checklistProgress(item)}` : ""}
                     {item.created_by === "claude" ? " · 🤖 Claude" : ""}
                   </Text>
+                  {!!item.waiting_on && item.status !== "done" && item.status !== "cancelled" && (
+                    <Text
+                      style={[
+                        styles.taskMeta,
+                        !!item.waiting_until && item.waiting_until < toDateKey(new Date()) && { color: c.danger },
+                      ]}
+                    >
+                      ⏳ {item.waiting_on}
+                      {item.waiting_until ? ` · by ${formatDueDate(item.waiting_until)}` : ""}
+                    </Text>
+                  )}
                 </View>
                 {isRunning && running ? (
                   <View style={styles.runningBadge}>

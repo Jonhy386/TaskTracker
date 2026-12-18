@@ -2,6 +2,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { generateId } from './id';
 import { enqueueSync } from './syncOutbox';
 import { projectMatchesSearch } from './projectAliases';
+import { dueDateAllowed } from './meetings';
 import type {
   Idea,
   PendingCapture,
@@ -45,7 +46,7 @@ export async function createProject(
 export async function updateProject(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority' | 'aliases'>>
+  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority' | 'aliases' | 'needs_minutes'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
@@ -134,6 +135,10 @@ export async function createTask(
 ): Promise<Task> {
   const id = generateId();
   const now = new Date().toISOString();
+  const kind = (await db.getFirstAsync<{ kind: string }>('SELECT kind FROM projects WHERE id = ?', fields.project_id))?.kind;
+  if (!dueDateAllowed({ task_type: fields.task_type ?? 'task', repeat_days: fields.repeat_days ?? null }, kind)) {
+    fields = { ...fields, due_date: null };
+  }
   await db.runAsync(
     `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days)
      VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
@@ -179,8 +184,15 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours'>>
 ): Promise<void> {
+  if (fields.due_date) {
+    // Personal projects don't take due dates (see dueDateAllowed).
+    const current = await getTask(db, id);
+    const merged = { ...current, ...fields } as Task;
+    const kind = (await db.getFirstAsync<{ kind: string }>('SELECT kind FROM projects WHERE id = ?', merged.project_id))?.kind;
+    if (current && !dueDateAllowed(merged, kind)) fields = { ...fields, due_date: null };
+  }
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
   const setClause = entries.map(([k]) => `${k} = ?`).join(', ');
