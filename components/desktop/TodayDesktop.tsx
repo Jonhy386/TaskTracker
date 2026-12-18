@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { TaskDetail } from '../../app/task/[id]';
 import { formatDuration, formatHours } from '../../lib/format';
-import { formatMeetingTime, occursOn } from '../../lib/meetings';
+import { formatMeetingTime, occurrenceDone, occursOn } from '../../lib/meetings';
 import { withRemainingHours, type PlanItem } from '../../lib/planner';
 import {
   createTask,
@@ -151,8 +151,8 @@ export function TodayDesktop() {
     else await startTimer(db, task.id);
     reload();
   }
-  async function complete(task: Task) {
-    await completeTask(db, task);
+  async function complete(task: Task, occurrence?: string) {
+    await completeTask(db, task, occurrence);
     reload();
   }
   async function startFromPick(task: Task) {
@@ -169,11 +169,13 @@ export function TodayDesktop() {
     reload();
   }
 
-  const row = (task: Task, right?: React.ReactNode) => (
+  // `occurrence`: a repeating task's planned week (its own due date and done tick).
+  const row = (task: Task, right?: React.ReactNode, occurrence?: string) => (
     <TaskRow
       key={task.id}
       task={task}
-      due={dueOf(task)}
+      due={occurrence ?? dueOf(task)}
+      occurrenceDone={occurrenceDone(task, occurrence)}
       project={projectById.get(task.project_id)}
       running={running}
       selected={task.id === selectedId}
@@ -181,7 +183,7 @@ export function TodayDesktop() {
       compact={compact}
       onSelect={() => setSelectedId(task.id)}
       onToggleTimer={() => toggleTimer(task)}
-      onComplete={() => complete(task)}
+      onComplete={() => complete(task, occurrence)}
     />
   );
 
@@ -345,7 +347,7 @@ export function TodayDesktop() {
             planned.map((item, i) => {
               const t = taskById.get(item.task_id);
               if (!t) return null;
-              return <View key={item.task_id + i}>{row(t, <Text style={s.hours}>{formatHours(item.hours)}</Text>)}</View>;
+              return <View key={item.task_id + i}>{row(t, <Text style={s.hours}>{formatHours(item.hours)}</Text>, item.occurrence)}</View>;
             })
           )}
         </Section>

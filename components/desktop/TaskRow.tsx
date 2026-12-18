@@ -19,6 +19,7 @@ export function TaskRow({
   showProject = true,
   compact = false,
   right,
+  occurrenceDone = false,
   onSelect,
   onToggleTimer,
   onComplete,
@@ -34,13 +35,15 @@ export function TaskRow({
   compact?: boolean;
   /** Extra content on the right (e.g. planned hours). */
   right?: React.ReactNode;
+  /** Repeating task: the occurrence this row stands for is already ticked done. */
+  occurrenceDone?: boolean;
   onSelect: () => void;
   onToggleTimer?: () => void;
   onComplete?: () => void;
 }) {
   const c = useThemeColors();
   const s = useMemo(() => createStyles(c), [c]);
-  const finished = task.status === 'done' || task.status === 'cancelled';
+  const finished = task.status === 'done' || task.status === 'cancelled' || occurrenceDone;
   const isRunning = running?.task_id === task.id;
   const today = toDateKey(new Date());
   const overdue = !finished && !!due && due < today;
