@@ -735,7 +735,7 @@ export async function createIdea(
     now
   );
   await enqueueSync(db, 'ideas', id, 'upsert');
-  return { id, title, body, project_id: projectId, created_at: now, created_by: null, effort: null, priority: null };
+  return { id, title, body, project_id: projectId, created_at: now, created_by: null, effort: null, priority: null, done_at: null };
 }
 
 export async function listIdeas(db: SQLiteDatabase, search?: string): Promise<Idea[]> {
@@ -765,6 +765,12 @@ export async function setIdeaEffort(db: SQLiteDatabase, ideaId: string, effort: 
 
 export async function setIdeaPriority(db: SQLiteDatabase, ideaId: string, priority: number | null): Promise<void> {
   await db.runAsync('UPDATE ideas SET priority = ? WHERE id = ?', priority, ideaId);
+  await enqueueSync(db, 'ideas', ideaId, 'upsert');
+}
+
+/** Mark an idea as done (built) or reopen it. Done ideas stay, hidden by default. */
+export async function setIdeaDone(db: SQLiteDatabase, ideaId: string, done: boolean): Promise<void> {
+  await db.runAsync('UPDATE ideas SET done_at = ? WHERE id = ?', done ? new Date().toISOString() : null, ideaId);
   await enqueueSync(db, 'ideas', ideaId, 'upsert');
 }
 

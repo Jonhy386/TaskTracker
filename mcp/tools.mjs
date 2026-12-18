@@ -449,16 +449,19 @@ export function registerTools(server, { rest, userId }) {
     'list_ideas',
     {
       description:
-        "List João's ideas (things captured but not yet planned as tasks). Default order: by priority (1 = do first), then the unranked ones, newest first. Each idea has effort ('quick_win' / 'long_view' / null) and priority (number or null).",
+        "List João's ideas (things captured but not yet planned as tasks). By default only open ideas; ideas marked done (already built) are hidden unless status is 'done' or 'all'. Default order: by priority (1 = do first), then the unranked ones, newest first. Each idea has effort ('quick_win' / 'long_view' / null), priority (number or null) and done_at (null = open).",
       inputSchema: {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
         effort: z.enum(['quick_win', 'long_view', 'none']).optional().describe("Only ideas with this effort tag ('none' = not tagged yet)"),
         order: z.enum(['priority', 'newest']).optional().describe('Default: priority'),
+        status: z.enum(['open', 'done', 'all']).optional().describe("Default 'open'. 'done' = only ideas already marked done; 'all' = both"),
       },
       annotations: readOnly,
     },
-    safe(async ({ project, effort, order }) => {
+    safe(async ({ project, effort, order, status }) => {
       let q = `ideas?user_id=eq.${await userId()}&select=*&order=${order === 'newest' ? 'created_at.desc' : 'priority.asc.nullslast,created_at.desc'}`;
+      if ((status ?? 'open') === 'open') q += '&done_at=is.null';
+      else if (status === 'done') q += '&done_at=not.is.null';
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
       if (effort) q += effort === 'none' ? '&effort=is.null' : `&effort=eq.${effort}`;
       const [ideas, projects] = await Promise.all([rest('GET', q), listProjects()]);
@@ -500,7 +503,7 @@ export function registerTools(server, { rest, userId }) {
     'update_idea',
     {
       description:
-        "Edit an idea: its title, body, project (null = no project), effort tag or priority. Ideas can't be deleted from here; João deletes them in the app.",
+        "Edit an idea: its title, body, project (null = no project), effort tag or priority, or mark it done. Use done: true once the idea is built (it is then hidden from the Ideas list, kept for the record); done: false reopens it. Ideas can't be deleted from here; João deletes them in the app.",
       inputSchema: {
         idea_id: z.string(),
         title: z.string().min(1).optional(),
@@ -508,24 +511,20 @@ export function registerTools(server, { rest, userId }) {
         project: z.string().nullable().optional().describe('Project id, name, alias or workspace folder; null removes the project'),
         effort: ideaEffortSchema,
         priority: ideaPrioritySchema,
+        done: z.boolean().optional().describe('true = mark done (already built; hidden from the list by default); false = reopen'),
       },
       annotations: write,
     },
-    safe(async ({ idea_id, title, body, project, effort, priority }) => {
-      await getOne('ideas', idea_id);
+    safe(async ({ idea_id, title, body, project, effort, priority, done }) => {
+      const current = await getOne('ideas', idea_id);
       const patch = {};
       if (title !== undefined) patch.title = title;
       if (body !== undefined) patch.body = body;
       if (project !== undefined) patch.project_id = project === null ? null : (await resolveProject(project)).id;
-      if (phase_id) {
-        const ph = await checkPhase(phase_id);
-        const projectId = patch.project_id !== undefined ? patch.project_id : current.project_id;
-        if (projectId && projectId !== ph.project_id) throw new Error(`Phase "${ph.name}" belongs to another project.`);
-        Object.assign(patch, { phase_id: ph.id, project_id: ph.project_id });
-      } else if (phase_id === null || (patch.project_id !== undefined && patch.project_id !== current.project_id)) patch.phase_id = null;
       if (effort !== undefined) patch.effort = effort;
       if (priority !== undefined) patch.priority = priority;
-      if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body, project, effort or priority.');
+      if (done !== undefined) patch.done_at = done ? current.done_at ?? nowIso() : null;
+      if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body, project, effort, priority or done.');
       const [row] = await rest('PATCH', `ideas?id=eq.${enc(idea_id)}&user_id=eq.${await userId()}`, patch);
       return row;
     })

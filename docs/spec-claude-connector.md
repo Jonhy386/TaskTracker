@@ -11,7 +11,7 @@ Claude reads, creates and updates TaskTracker data, so that TaskTracker becomes 
 
 ## Scope v1
 - A local connector (MCP server) that runs on João's PC and is used from Claude Code.
-- Actions: list tasks/ideas, create task/idea, update task (status, due date, details), log time.
+- Actions: list tasks/ideas, create task/idea, update task (status, due date, details), log time. Ideas can be marked done (`update_idea` done: true) once built: hidden from the Ideas list by default, kept for the record (`list_ideas` status: done|all to see them). Still no delete.
 - The private key is kept in a local env file and never committed.
 
 ## Out of scope v1
