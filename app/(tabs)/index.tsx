@@ -33,6 +33,7 @@ import { effectiveDue, formatDayShort, movedFrom, occursOn } from '../../lib/mee
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
+import { ShowPersonalToggle } from '../../components/ShowPersonalToggle';
 
 // Desktop gets its own layout (one working list + side panel); see
 // components/desktop/TodayDesktop.tsx.
@@ -56,12 +57,14 @@ function TodayMobile() {
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [runningTaskTitle, setRunningTaskTitle] = useState<string | null>(null);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
-  const [meetings, setMeetings] = useState<Task[]>([]);
-  const [upNext, setUpNext] = useState<Task[]>([]);
+  const [allMeetings, setMeetings] = useState<Task[]>([]);
+  const [allUpNext, setUpNext] = useState<Task[]>([]);
+  // Personal tasks stay hidden unless asked for (the app is mainly for work).
+  const [showPersonal, setShowPersonal] = useState(false);
   const [plannedHours, setPlannedHours] = useState<Map<string, number>>(new Map());
   const [hasPlan, setHasPlan] = useState(true);
   const [doneCount, setDoneCount] = useState(0);
-  const [chase, setChase] = useState<Task[]>([]);
+  const [allChase, setChase] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
@@ -131,6 +134,12 @@ function TodayMobile() {
   );
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
+  const isPersonal = (t: Task) => projectById.get(t.project_id)?.kind === 'personal';
+  const keep = (list: Task[]) => (showPersonal ? list : list.filter((t) => !isPersonal(t)));
+  const meetings = keep(allMeetings);
+  const upNext = keep(allUpNext);
+  const chase = keep(allChase);
+  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allChase].filter(isPersonal).length;
 
   async function openPicker() {
     const all = await listTasks(db);
@@ -168,8 +177,9 @@ function TodayMobile() {
     (t.status === 'in_progress' ? 0 : 2) +
     (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
   const q = pickSearch.trim().toLowerCase();
+  // Personal tasks only when shown, or when searched for by name.
   const pickList = openTasks
-    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
+    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)) && (showPersonal || !!q || !isPersonal(t)))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 8);
 
@@ -264,7 +274,7 @@ function TodayMobile() {
             <Text style={[styles.rowMeta, { marginTop: 8 }]}>Or time a whole project:</Text>
             <View style={styles.pickerChips}>
               {projects
-                .filter((p) => !p.is_closed)
+                .filter((p) => !p.is_closed && (showPersonal || p.kind !== 'personal'))
                 .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
                 .map((p) => (
                   <Pressable key={p.id} style={styles.pickerChip} onPress={() => handleStartProject(p.id)}>
@@ -272,6 +282,11 @@ function TodayMobile() {
                     <Text style={styles.pickerChipText}>{p.name}</Text>
                   </Pressable>
                 ))}
+              {projects.some((p) => !p.is_closed && p.kind === 'personal') && (
+                <Pressable style={styles.pickerChip} onPress={() => setShowPersonal((v) => !v)}>
+                  <Text style={[styles.pickerChipText, { color: c.link }]}>{showPersonal ? 'Hide personal' : 'Personal…'}</Text>
+                </Pressable>
+              )}
             </View>
           </View>
         )}
@@ -360,6 +375,13 @@ function TodayMobile() {
             })}
           </View>
         )}
+
+        <ShowPersonalToggle
+          shown={showPersonal}
+          hiddenCount={hiddenPersonal}
+          onToggle={() => setShowPersonal((v) => !v)}
+          style={{ alignSelf: 'center' }}
+        />
 
         {doneCount > 0 && <Text style={styles.doneText}>✓ {doneCount} done today</Text>}
       </ScrollView>

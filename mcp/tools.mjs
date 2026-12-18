@@ -156,6 +156,13 @@ export function registerTools(server, { rest, userId }) {
     }
   };
 
+  // Categories are for work tasks only: personal tasks don't get one.
+  const checkCategory = (project, category) => {
+    if (category && project.kind === 'personal') {
+      throw new Error(`"${project.name}" is a personal project: categories are for work tasks only. Leave category out.`);
+    }
+  };
+
   // Ideas: effort tag and priority order (1 = do first).
   const ideaEffortSchema = z
     .enum(['quick_win', 'long_view'])
@@ -251,24 +258,33 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'list_tasks',
     {
-      description: 'List tasks, newest first. By default only open tasks (not_started / in_progress).',
+      description:
+        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal.",
       inputSchema: {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
         status: z.enum(STATUSES).optional(),
         include_finished: z.boolean().optional().describe('Also include done and cancelled (default false)'),
         category: z.string().optional().describe("Only tasks in this category (case-insensitive), e.g. 'Configuration'"),
-        unclassified: z.boolean().optional().describe('Only tasks with no category yet (meetings and meeting follow-ups excluded; they count as Meeting / Minutes / Meeting prep)'),
+        unclassified: z.boolean().optional().describe('Only work tasks with no category yet (personal tasks never get a category; meetings and meeting follow-ups excluded, they count as Meeting / Minutes / Meeting prep)'),
+        include_personal: z.boolean().optional().describe('Also include tasks of personal projects (default false; ignored with unclassified). Naming a personal project in `project` shows its tasks anyway.'),
       },
       annotations: readOnly,
     },
-    safe(async ({ project, status, include_finished, category, unclassified }) => {
+    safe(async ({ project, status, include_finished, category, unclassified, include_personal }) => {
       let q = `tasks?user_id=eq.${await userId()}&select=*&order=created_at.desc`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
+      else if (!include_personal || unclassified) {
+        const personal = (await listProjects()).filter((p) => p.kind === 'personal').map((p) => enc(p.id));
+        if (personal.length) q += `&project_id=not.in.(${personal.join(',')})`;
+      }
       if (status) q += `&status=eq.${status}`;
       else if (!include_finished) q += `&status=in.(not_started,in_progress)`;
       if (category) q += `&category=ilike.${enc(category.trim().replace(/[%_*]/g, ''))}`;
       if (unclassified) q += `&or=(category.is.null,category.eq.)&task_type=neq.meeting&link_kind=is.null&status=neq.cancelled`;
-      const [tasks, projects] = await Promise.all([rest('GET', q), listProjects()]);
+      const [rows, projects] = await Promise.all([rest('GET', q), listProjects()]);
+      const kinds = Object.fromEntries(projects.map((p) => [p.id, p.kind]));
+      // Categories are work-only: a personal task is never "unclassified".
+      const tasks = unclassified ? rows.filter((t) => kinds[t.project_id] !== 'personal') : rows;
       const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
       return tasks.map((t) => showTask(t, names));
     })
@@ -308,6 +324,7 @@ export function registerTools(server, { rest, userId }) {
       }
       const p = await resolveProject(project);
       checkDueDate(p, { due_date, task_type, repeat_days });
+      checkCategory(p, category);
       const isMtg = task_type === 'meeting';
       const now = nowIso();
       const [row] = await rest('POST', 'tasks', {
@@ -381,6 +398,9 @@ export function registerTools(server, { rest, userId }) {
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
+      if (target) checkCategory(target, patch.category);
+      // Moving a task into a personal project drops its category (categories are work-only).
+      if (target?.kind === 'personal' && current.category) patch.category = null;
       if (patch.phase_id) await checkPhase(patch.phase_id, target.id);
       else if (project && target.id !== current.project_id && patch.phase_id === undefined) patch.phase_id = null; // a phase belongs to one project
       const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
@@ -632,15 +652,18 @@ export function registerTools(server, { rest, userId }) {
     'list_categories',
     {
       description:
-        "List the task category list (the categories tasks can pick from, in order) with how many tasks each has, and how many tasks are still unclassified. Meetings count as 'Meeting' and meeting follow-ups as 'Minutes' / 'Meeting prep' without being classified. A category marked not_in_list is used on tasks but missing from the list (tidy it with rename_category or add_category).",
+        "List the task category list (the categories tasks can pick from, in order) with how many tasks each has, and how many work tasks are still unclassified (categories are for work tasks only; personal tasks never count). Meetings count as 'Meeting' and meeting follow-ups as 'Minutes' / 'Meeting prep' without being classified. A category marked not_in_list is used on tasks but missing from the list (tidy it with rename_category or add_category).",
       inputSchema: {},
       annotations: readOnly,
     },
     safe(async () => {
-      const [tasks, list] = await Promise.all([
-        rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind`),
+      const [all, list, projects] = await Promise.all([
+        rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind,project_id`),
         categoryList(),
+        listProjects(),
       ]);
+      const personal = new Set(projects.filter((p) => p.kind === 'personal').map((p) => p.id));
+      const tasks = all.filter((t) => !personal.has(t.project_id));
       const counts = new Map(list.map((c) => [c.toLowerCase(), { category: c, tasks: 0 }]));
       let unclassified = 0;
       for (const t of tasks) {
@@ -722,7 +745,7 @@ export function registerTools(server, { rest, userId }) {
     'get_estimate_accuracy',
     {
       description:
-        "How far João's estimates are from the time he actually logged, per category and per project, over done one-off tasks with an estimate (meetings and repeating tasks left out). ratio = logged / estimated (1.4 = takes 40% longer). Use it to make planning more realistic, e.g. scale a Configuration estimate by its ratio.",
+        "How far João's estimates are from the time he actually logged, per category and per project, over done one-off work tasks with an estimate (meetings, repeating tasks and personal projects left out, unless a personal project is named). ratio = logged / estimated (1.4 = takes 40% longer). Use it to make planning more realistic, e.g. scale a Configuration estimate by its ratio.",
       inputSchema: {
         since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Only tasks finished on or after this date (YYYY-MM-DD); default 90 days ago'),
         project: z.string().optional().describe('Only this project (id, name, alias or workspace folder)'),
@@ -735,7 +758,8 @@ export function registerTools(server, { rest, userId }) {
       let q = `tasks?user_id=eq.${uid}&status=eq.done&estimate_hours=gt.0&total_time_seconds=gt.0&task_type=neq.meeting&select=id,title,project_id,category,task_type,link_kind,repeat_days,estimate_hours,total_time_seconds,updated_at`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
       const [rows, projects] = await Promise.all([rest('GET', q), listProjects()]);
-      const oneOff = rows.filter((t) => !t.repeat_days);
+      const personal = new Set(projects.filter((p) => p.kind === 'personal').map((p) => p.id));
+      const oneOff = rows.filter((t) => !t.repeat_days && (project || !personal.has(t.project_id)));
       // Finished = last time logged on the task, else its last update.
       const last = new Map();
       for (let i = 0; i < oneOff.length; i += 100) {

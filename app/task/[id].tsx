@@ -225,7 +225,8 @@ export function TaskDetail({
     await updateTask(db, task!.id, {
       ...meetingResult.fields,
       estimate_hours: estimateHours,
-      category: isMtg ? task!.category ?? null : category,
+      // Personal tasks carry no category (moving a task to a personal project clears it).
+      category: projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : isMtg ? task!.category ?? null : category,
       title: title.trim(),
       description: description.trim() || null,
       project_id: projectId,
@@ -304,8 +305,13 @@ export function TaskDetail({
 
           {meeting.type === 'task' && (
             <>
-              <Text style={styles.label}>Category (optional)</Text>
-              <CategoryPicker value={category} onChange={setCategory} />
+              {/* Categories are for work tasks only. */}
+              {projects.find((p) => p.id === projectId)?.kind !== 'personal' && (
+                <>
+                  <Text style={styles.label}>Category (optional)</Text>
+                  <CategoryPicker value={category} onChange={setCategory} />
+                </>
+              )}
 
               <Text style={styles.label}>Estimate (hours)</Text>
               <TextInput
@@ -527,7 +533,7 @@ export function TaskDetail({
             </Text>
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
-          {!isMeeting(task) && !task.link_kind && (
+          {!isMeeting(task) && !task.link_kind && project?.kind !== 'personal' && (
             <View style={{ marginTop: 10 }}>
               <Pressable onPress={() => setClassifying((v) => !v)} hitSlop={6}>
                 <Text style={styles.metaText}>
@@ -549,7 +555,7 @@ export function TaskDetail({
               )}
             </View>
           )}
-          {(isMeeting(task) || !!task.link_kind) && (
+          {(isMeeting(task) || !!task.link_kind) && project?.kind !== 'personal' && (
             <Text style={styles.metaText}>Category: {effectiveCategory(task)}</Text>
           )}
           <TaskProjectPlan task={task} project={project} onChanged={refresh} />

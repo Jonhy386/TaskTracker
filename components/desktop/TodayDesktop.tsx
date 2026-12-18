@@ -35,6 +35,7 @@ import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
 import { SIDEBAR_WIDTH } from '../DesktopSidebar';
 import { PausedTimers } from '../PausedTimers';
+import { ShowPersonalToggle } from '../ShowPersonalToggle';
 import { TaskRow } from './TaskRow';
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -56,6 +57,8 @@ export function TodayDesktop() {
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
+  // Personal tasks stay hidden unless asked for (the app is mainly for work).
+  const [showPersonal, setShowPersonal] = useState(false);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pick, setPick] = useState('');
@@ -101,11 +104,15 @@ export function TodayDesktop() {
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const isOpen = (t: Task) => t.status !== 'done' && t.status !== 'cancelled';
 
-  const meetings = tasks
+  const isPersonal = (t: Task) => projectById.get(t.project_id)?.kind === 'personal';
+  const shown = (t: Task) => showPersonal || !isPersonal(t);
+  const allMeetings = tasks
     .filter((t) => occursOn(t, todayKey))
     .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
+  const meetings = allMeetings.filter(shown);
   const plannedIds = new Set((planned ?? []).map((i) => i.task_id));
-  const open = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting');
+  const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting');
+  const open = allOpen.filter(shown);
   const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id));
   const overdue = open
     .filter((t) => {
@@ -119,11 +126,21 @@ export function TodayDesktop() {
     .filter((t) => !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
     .sort((a, b) => (a.waiting_until ?? '').localeCompare(b.waiting_until ?? ''));
 
+  const hiddenPersonal = showPersonal
+    ? 0
+    : allMeetings.filter(isPersonal).length +
+      allOpen.filter((t) => {
+        if (!isPersonal(t) || plannedIds.has(t.id)) return false;
+        const d = dueOf(t);
+        return (!!d && d <= todayKey) || (!!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey);
+      }).length;
+
   // Start-a-timer search: planned today first, then in progress, then work.
   const q = pick.trim().toLowerCase();
   const pickRank = (t: Task) =>
     (plannedIds.has(t.id) ? 0 : 4) + (t.status === 'in_progress' ? 0 : 2) + (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
-  const pickList = open
+  // Personal tasks only when shown, or when searched for by name.
+  const pickList = (q ? allOpen : open)
     .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 7);
@@ -263,7 +280,7 @@ export function TodayDesktop() {
             {!running && <View style={s.chips}>
               <Text style={s.muted}>Or a whole project:</Text>
               {projects
-                .filter((p) => !p.is_closed)
+                .filter((p) => !p.is_closed && (showPersonal || p.kind !== 'personal'))
                 .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
                 .map((p) => (
                   <Pressable
@@ -278,6 +295,11 @@ export function TodayDesktop() {
                     <Text style={s.chipText}>{p.name}</Text>
                   </Pressable>
                 ))}
+              {projects.some((p) => !p.is_closed && p.kind === 'personal') && (
+                <Pressable style={s.chip} onPress={() => setShowPersonal((v) => !v)}>
+                  <Text style={[s.chipText, { color: c.link }]}>{showPersonal ? 'Hide personal' : 'Personal…'}</Text>
+                </Pressable>
+              )}
             </View>}
           </View>
         )}
@@ -348,6 +370,8 @@ export function TodayDesktop() {
           </Section>
         )}
 
+        <ShowPersonalToggle shown={showPersonal} hiddenCount={hiddenPersonal} onToggle={() => setShowPersonal((v) => !v)} />
+
         <View style={s.addRow}>
           <Text style={s.addPlus}>＋</Text>
           <TextInput
@@ -360,7 +384,7 @@ export function TodayDesktop() {
           />
           <Picker style={s.select} selectedValue={newProject} onValueChange={(v) => setNewProject(v)}>
             {projects
-              .filter((p) => !p.is_closed)
+              .filter((p) => !p.is_closed && (showPersonal || p.kind !== 'personal' || p.id === newProject))
               .map((p) => (
                 <Picker.Item key={p.id} label={p.name} value={p.id} />
               ))}

@@ -154,12 +154,16 @@ export async function countTasksByCategory(db: SQLiteDatabase): Promise<Record<s
   return Object.fromEntries(rows.map((r) => [r.k, r.n]));
 }
 
-/** Open and finished tasks with no category yet (meetings and follow-ups count as classified). */
+// Categories are for work only: tasks in personal projects are never "unclassified".
+const WORK_ONLY = "project_id NOT IN (SELECT id FROM projects WHERE kind = 'personal')";
+
+/** Open and finished work tasks with no category yet (meetings and follow-ups count as classified). */
 export async function listUnclassifiedTasks(db: SQLiteDatabase): Promise<Task[]> {
   const rows = await db.getAllAsync<Task>(
     `SELECT * FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
        AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
+       AND ${WORK_ONLY}
      ORDER BY status = 'done', updated_at DESC`
   );
   return rows;
@@ -169,7 +173,8 @@ export async function countUnclassifiedTasks(db: SQLiteDatabase): Promise<number
   const row = await db.getFirstAsync<{ n: number }>(
     `SELECT COUNT(*) AS n FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
-       AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'`
+       AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
+       AND ${WORK_ONLY}`
   );
   return row?.n ?? 0;
 }
@@ -198,7 +203,7 @@ export interface AccuracyTask {
 }
 
 /**
- * Finished one-off tasks with an estimate and logged time, finished on or after `since`
+ * Finished one-off work tasks with an estimate and logged time, finished on or after `since`
  * ('YYYY-MM-DD', or null for all). "Finished" = last time logged on it, else last update.
  */
 export async function listAccuracyTasks(db: SQLiteDatabase, since: string | null): Promise<AccuracyTask[]> {
@@ -206,7 +211,8 @@ export async function listAccuracyTasks(db: SQLiteDatabase, since: string | null
     `SELECT t.*, (SELECT MAX(COALESCE(s.end_time, s.start_time)) FROM time_sessions s WHERE s.task_id = t.id) AS last_session
      FROM tasks t
      WHERE t.status = 'done' AND t.estimate_hours > 0 AND t.total_time_seconds > 0
-       AND t.task_type != 'meeting' AND (t.repeat_days IS NULL OR t.repeat_days = '')`
+       AND t.task_type != 'meeting' AND (t.repeat_days IS NULL OR t.repeat_days = '')
+       AND t.${WORK_ONLY}`
   );
   return rows
     .map((t) => ({

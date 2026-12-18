@@ -42,6 +42,9 @@ import { checklistProgress } from "../lib/checklist";
 
 type StatusFilter = TaskStatus | "waiting" | null;
 
+/** Project filter value for "all personal projects" (null = all work projects). */
+const PERSONAL = "__personal";
+
 const STATUS_FILTERS: { label: string; value: StatusFilter }[] = [
   { label: "Active", value: null },
   { label: "⏳ Waiting", value: "waiting" },
@@ -77,7 +80,7 @@ function TasksMobile() {
   const reload = useCallback(async () => {
     const [taskRows, projectRows, runningSession] = await Promise.all([
       listTasks(db, {
-        projectId: projectFilter ?? undefined,
+        projectId: projectFilter && projectFilter !== PERSONAL ? projectFilter : undefined,
         status: statusFilter && statusFilter !== "waiting" ? statusFilter : undefined,
         search: search || undefined,
       }),
@@ -88,14 +91,20 @@ function TasksMobile() {
     // tasks by default; pick "Done" or "Cancelled" above to see them.
     // "Waiting": everything stuck on someone else, the most overdue first.
     const open = (t: Task) => t.status !== "done" && t.status !== "cancelled";
+    // Personal tasks are hidden unless looked up on purpose: the "Personal"
+    // chip, a personal project's chip, or a search.
+    const personalIds = new Set(projectRows.filter((p) => p.kind === "personal").map((p) => p.id));
+    const scoped = taskRows.filter((t) =>
+      projectFilter === PERSONAL ? personalIds.has(t.project_id) : projectFilter || search ? true : !personalIds.has(t.project_id),
+    );
     const visibleTasks =
       statusFilter === "waiting"
-        ? taskRows
+        ? scoped
             .filter((t) => open(t) && !!t.waiting_on)
             .sort((a, b) => (a.waiting_until ?? "9999").localeCompare(b.waiting_until ?? "9999"))
         : statusFilter === null
-          ? taskRows.filter(open)
-          : taskRows;
+          ? scoped.filter(open)
+          : scoped;
     setTasks(visibleTasks);
     setProjects(projectRows);
     setRunning(runningSession);
@@ -206,12 +215,29 @@ function TasksMobile() {
         contentContainerStyle={styles.filterRowContent}
       >
         <FilterChip
-          label="All projects"
+          label="All work"
           active={projectFilter === null}
           onPress={() => setProjectFilter(null)}
         />
         {projects
-          .filter((p) => !p.is_closed || p.id === projectFilter)
+          .filter((p) => (!p.is_closed || p.id === projectFilter) && p.kind !== "personal")
+          .map((p) => (
+            <FilterChip
+              key={p.id}
+              label={p.name}
+              color={p.color}
+              active={projectFilter === p.id}
+              onPress={() => setProjectFilter(p.id)}
+            />
+          ))}
+        <FilterChip
+          label="Personal"
+          active={projectFilter === PERSONAL}
+          onPress={() => setProjectFilter(PERSONAL)}
+        />
+        {/* Personal projects one by one, once personal is picked. */}
+        {(projectFilter === PERSONAL || projectById.get(projectFilter ?? "")?.kind === "personal") && projects
+          .filter((p) => (!p.is_closed || p.id === projectFilter) && p.kind === "personal")
           .map((p) => (
             <FilterChip
               key={p.id}

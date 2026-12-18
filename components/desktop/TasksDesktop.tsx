@@ -18,6 +18,9 @@ import { SIDEBAR_WIDTH } from '../DesktopSidebar';
 import { TaskRow } from './TaskRow';
 
 type View_ = 'active' | TaskStatus;
+
+/** Project filter value for "all personal projects" (null = all work projects). */
+const PERSONAL = '__personal';
 const VIEWS: { key: View_; label: string }[] = [
   { key: 'active', label: 'Active' },
   { key: 'in_progress', label: 'In progress' },
@@ -65,12 +68,19 @@ export function TasksDesktop() {
 
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const openProjects = projects.filter((p) => !p.is_closed);
+  const workProjects = openProjects.filter((p) => p.kind !== 'personal');
+  const personalProjects = openProjects.filter((p) => p.kind === 'personal');
+  const isPersonal = (t: Task) => projectById.get(t.project_id)?.kind === 'personal';
+  // Personal tasks are hidden unless looked up on purpose: "Personal", a personal project, or a search.
+  const personalPicked = projectFilter === PERSONAL || projectById.get(projectFilter ?? '')?.kind === 'personal';
+  const inScope = (t: Task, filter: string | null, searching: boolean) =>
+    filter === PERSONAL ? isPersonal(t) : filter ? t.project_id === filter : searching || !isPersonal(t);
   const isOpen = (t: Task) => t.status !== 'done' && t.status !== 'cancelled';
 
-  // Default project for quick add: the filtered project, else the first open one.
+  // Default project for quick add: the filtered project, else the first work one.
   useEffect(() => {
-    if (projectFilter) setNewProject(projectFilter);
-    else if (!newProject && openProjects[0]) setNewProject(openProjects[0].id);
+    if (projectFilter && projectFilter !== PERSONAL) setNewProject(projectFilter);
+    else if (!newProject && (workProjects[0] ?? openProjects[0])) setNewProject((workProjects[0] ?? openProjects[0]).id);
   }, [projectFilter, openProjects.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const visible = useMemo(() => {
@@ -78,13 +88,13 @@ export function TasksDesktop() {
     return tasks.filter(
       (t) =>
         (view === 'active' ? isOpen(t) : t.status === view) &&
-        (!projectFilter || t.project_id === projectFilter) &&
+        inScope(t, projectFilter, !!q) &&
         (!q ||
           t.title.toLowerCase().includes(q) ||
           (t.description ?? '').toLowerCase().includes(q) ||
           (!!projectById.get(t.project_id) && projectMatchesSearch(projectById.get(t.project_id)!, q)))
     );
-  }, [tasks, view, projectFilter, search, projectById]);
+  }, [tasks, view, projectFilter, search, projectById]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open views: grouped by when they're due, meetings in their own group.
   const grouped = useMemo(() => {
@@ -150,7 +160,7 @@ export function TasksDesktop() {
   }
 
   const countFor = (projectId: string | null) =>
-    tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting' && (!projectId || t.project_id === projectId)).length;
+    tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting' && inScope(t, projectId, false)).length;
 
   const renderRow = (task: Task, due: string | null) => (
     <TaskRow
@@ -177,8 +187,8 @@ export function TasksDesktop() {
             <RailItem key={v.key} label={v.label} active={view === v.key} onPress={() => setView(v.key)} s={s} />
           ))}
           <Text style={[s.railLabel, { marginTop: 18 }]}>Projects</Text>
-          <RailItem label="All projects" count={countFor(null)} active={!projectFilter} onPress={() => setProjectFilter(null)} s={s} />
-          {openProjects.map((p) => (
+          <RailItem label="All work" count={countFor(null)} active={!projectFilter} onPress={() => setProjectFilter(null)} s={s} />
+          {workProjects.map((p) => (
             <RailItem
               key={p.id}
               label={p.name}
@@ -189,6 +199,27 @@ export function TasksDesktop() {
               s={s}
             />
           ))}
+          {personalProjects.length > 0 && (
+            <RailItem
+              label="Personal"
+              active={projectFilter === PERSONAL}
+              onPress={() => setProjectFilter(PERSONAL)}
+              s={s}
+            />
+          )}
+          {/* Personal projects one by one, once personal is picked. */}
+          {personalPicked &&
+            personalProjects.map((p) => (
+              <RailItem
+                key={p.id}
+                label={p.name}
+                color={p.color}
+                count={countFor(p.id)}
+                active={projectFilter === p.id}
+                onPress={() => setProjectFilter(p.id)}
+                s={s}
+              />
+            ))}
         </ScrollView>
       )}
 
@@ -210,9 +241,13 @@ export function TasksDesktop() {
                 ))}
               </Picker>
               <Picker style={s.select} selectedValue={projectFilter ?? ''} onValueChange={(v) => setProjectFilter(v || null)}>
-                <Picker.Item label="All projects" value="" />
-                {openProjects.map((p) => (
+                <Picker.Item label="All work" value="" />
+                {workProjects.map((p) => (
                   <Picker.Item key={p.id} label={p.name} value={p.id} />
+                ))}
+                {personalProjects.length > 0 && <Picker.Item label="Personal" value={PERSONAL} />}
+                {personalProjects.map((p) => (
+                  <Picker.Item key={p.id} label={`Personal · ${p.name}`} value={p.id} />
                 ))}
               </Picker>
             </View>
