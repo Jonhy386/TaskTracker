@@ -814,11 +814,18 @@ export function registerTools(server, { rest, userId }) {
       const tasks = ids.length
         ? await rest(
             'GET',
-            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days,moved_dates`
+            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days,moved_dates,done_dates`
           )
         : [];
       const byId = new Map(tasks.map((t) => [t.id, t]));
-      const named = (i) => ({ ...i, title: byId.get(i.task_id)?.title ?? '(deleted)', status: byId.get(i.task_id)?.status });
+      // A repeating task's occurrence ticked done (done_dates) shows as done, even while the series stays open.
+      const occDone = (i) =>
+        !!i.occurrence && String(byId.get(i.task_id)?.done_dates ?? '').split(',').map((x) => x.trim()).includes(i.occurrence);
+      const named = (i) => ({
+        ...i,
+        title: byId.get(i.task_id)?.title ?? '(deleted)',
+        status: occDone(i) ? 'done' : byId.get(i.task_id)?.status,
+      });
       // Repeating meetings moved / skipped for one week after the plan was saved.
       const moved = await rest(
         'GET',

@@ -44,7 +44,7 @@ import type { Project, Task, TimeSession } from '../../lib/types';
 import { startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { MeetingWeeks } from '../../components/MeetingWeeks';
-import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
+import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, lastDoneOccurrence, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
 import { CategoryPicker, EstimateHint } from '../../components/CategoryPicker';
@@ -514,6 +514,10 @@ export function TaskDetail({
               <Text style={styles.metaText}>
                 {nextDue ? `Next due ${formatDueDate(nextDue)}` : 'No open occurrence'}
               </Text>
+              {(() => {
+                const last = lastDoneOccurrence(task, toDateKey(new Date()));
+                return last ? <Text style={styles.metaText}>✓ Last done for {formatDueDate(last)}</Text> : null;
+              })()}
             </View>
           ) : (
             <>
