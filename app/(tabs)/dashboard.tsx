@@ -11,6 +11,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan, type SavedWeekPlan } from '../../lib/weekPlans';
+import { loadRegisteredDays, pendingRegistration, REGISTRATION_LOOKBACK_DAYS } from '../../lib/registeredDays';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
 import { useIsDesktop } from '../../lib/useDesktop';
@@ -53,6 +54,8 @@ interface Data {
   /** Last work days up to today (weekends, holidays, days off skipped). */
   dayTrend: TrendPoint[];
   projects: Map<string, Project>;
+  /** Past days with work time not yet registered in the company system. */
+  toRegister: string[];
 }
 
 export default function DashboardScreen() {
@@ -75,12 +78,14 @@ export default function DashboardScreen() {
     const weekEnd = toDateKey(addDays(monday, 6));
     const firstMonday = addDays(monday, -7 * (TREND_WEEKS - 1));
 
-    const [tasks, projectRows, totals, settings, plan] = await Promise.all([
+    const registrationFrom = toDateKey(addDays(now, -REGISTRATION_LOOKBACK_DAYS));
+    const [tasks, projectRows, totals, settings, plan, registered] = await Promise.all([
       listTasks(db),
       listProjects(db),
       getDayProjectTotals(db, toDateKey(firstMonday), weekEnd),
       session ? loadWorkSettings(session.user.id) : Promise.resolve(getCachedWorkSettings()),
       session ? loadWeekPlan(session.user.id, weekKey) : Promise.resolve(getCachedWeekPlan(weekKey)),
+      loadRegisteredDays(session?.user.id, registrationFrom),
     ]);
     const projects = new Map(projectRows.map((p) => [p.id, p]));
     const isWork = (projectId: string | null) => !!projectId && projects.get(projectId)?.kind === 'work';
@@ -138,6 +143,11 @@ export default function DashboardScreen() {
       .reduce((s, i) => s + i.hours, 0);
 
     setData({
+      toRegister: pendingRegistration(
+        Object.fromEntries([...workByDay].filter(([day]) => day >= registrationFrom)),
+        registered,
+        todayKey
+      ),
       todayKey,
       weekEnd,
       workLogged: trend[trend.length - 1].logged,
@@ -180,6 +190,13 @@ export default function DashboardScreen() {
       action: 'Review',
       to: `/task/${data.overdue[0].id}`,
       tone: 'warn',
+    };
+  } else if (data.toRegister.length > 0) {
+    next = {
+      text: `${data.toRegister.length} day${data.toRegister.length > 1 ? 's' : ''} to register in the company system`,
+      action: 'Time Report',
+      to: `/reports?day=${data.toRegister[0]}`,
+      tone: 'info',
     };
   } else if (!data.plan && data.openWork.length > 0 && data.capacity > 0) {
     next = { text: 'No plan for this week yet', action: 'Plan my week', to: '/plan-week', tone: 'info' };

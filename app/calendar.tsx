@@ -8,7 +8,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDateDMY, formatHours } from '../lib/format';
-import { planWeek, type PlanDay } from '../lib/planner';
+import { planWeek, withRemainingHours, type PlanDay } from '../lib/planner';
 import { listProjects, listTasks } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
@@ -64,7 +64,8 @@ export default function CalendarScreen() {
     setProjects(projectRows);
     setTimes(dayTimes(settings));
     if (plan) {
-      setDays(plan.days);
+      // Hours left, not the hours planned when the plan was saved.
+      setDays(withRemainingHours(plan, taskRows).days);
       setSaved(true);
     } else {
       const plannedElsewhere = await loadPlannedElsewhere(userId, weekKey, toDateKey(startOfWeek(new Date())));

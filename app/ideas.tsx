@@ -1,16 +1,16 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useRemoteRefresh } from '../../lib/remoteChanges';
+import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useIsDesktop } from '../../lib/useDesktop';
-import { SwipeableRow } from '../../components/SwipeableRow';
-import { showAlert } from '../../lib/alert';
-import { formatDateTimeDMY } from '../../lib/format';
-import { hapticWarning } from '../../lib/haptics';
-import { deleteIdea, listIdeas, listProjects, setIdeaProject } from '../../lib/queries';
-import { useThemeColors, type ThemeColors } from '../../lib/theme';
-import type { Idea, Project } from '../../lib/types';
+import { useIsDesktop } from '../lib/useDesktop';
+import { SwipeableRow } from '../components/SwipeableRow';
+import { showAlert } from '../lib/alert';
+import { formatDateTimeDMY } from '../lib/format';
+import { hapticWarning } from '../lib/haptics';
+import { deleteIdea, listIdeas, listProjects, setIdeaProject } from '../lib/queries';
+import { useThemeColors, type ThemeColors } from '../lib/theme';
+import type { Idea, Project } from '../lib/types';
 
 export default function IdeasScreen() {
   const db = useSQLiteContext();

@@ -17,6 +17,7 @@ import {
   updateSessionTimes,
 } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
+import { NEW_TASK, TaskPicker } from '../components/TaskPicker';
 import type { Project, Task } from '../lib/types';
 
 const NO_TASK = '';
@@ -85,6 +86,10 @@ export default function EditSessionScreen() {
   }
 
   async function handleSave() {
+    if (taskId === NEW_TASK) {
+      showAlert('New task', 'Tap Add to create the task, or Cancel to pick an existing one.');
+      return;
+    }
     if (endTime.getTime() <= startTime.getTime()) {
       showAlert('Invalid times', 'End time must be after start time.');
       return;
@@ -139,14 +144,14 @@ export default function EditSessionScreen() {
       </View>
 
       <Text style={styles.label}>Task</Text>
-      <View style={styles.pickerWrap}>
-        <Picker selectedValue={taskId} onValueChange={setTaskId}>
-          <Picker.Item label="No task (project only)" value={NO_TASK} />
-          {tasks.map((t) => (
-            <Picker.Item key={t.id} label={t.title} value={t.id} />
-          ))}
-        </Picker>
-      </View>
+      <TaskPicker
+        projectId={projectId}
+        tasks={tasks}
+        value={taskId}
+        onChange={setTaskId}
+        onCreated={(t) => setAllTasks((list) => [...list, t])}
+        noTaskValue={NO_TASK}
+      />
 
       <Text style={styles.label}>Start</Text>
       <Pressable style={styles.dateButton} onPress={() => setShowPicker('start')}>

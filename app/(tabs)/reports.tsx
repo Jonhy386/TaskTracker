@@ -1,15 +1,17 @@
-import DateTimePicker from '../components/DateTimePickerCompat';
-import { useRemoteRefresh } from '../lib/remoteChanges';
-import { useFocusEffect, useRouter } from 'expo-router';
+import DateTimePicker from '../../components/DateTimePickerCompat';
+import { useRemoteRefresh } from '../../lib/remoteChanges';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatDuration, formatTimeOnly } from '../lib/format';
-import { showAlert } from '../lib/alert';
-import { computeGaps, type Gap } from '../lib/gaps';
-import { formatMin } from '../lib/timeline';
-import { useSession } from '../lib/useSession';
-import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
+import { formatDateDMY, formatDuration, formatTimeOnly } from '../../lib/format';
+import { showAlert } from '../../lib/alert';
+import { computeGaps, type Gap } from '../../lib/gaps';
+import { formatMin } from '../../lib/timeline';
+import { useSession } from '../../lib/useSession';
+import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
+import { loadRegisteredDays, pendingRegistration, REGISTRATION_LOOKBACK_DAYS, setDayRegistered } from '../../lib/registeredDays';
+import { fromDateKey } from '../../lib/workCalendar';
 import {
   getTaskTimeForDay,
   getDayProjectTotals,
@@ -18,9 +20,9 @@ import {
   listSessionsOverlapping,
   markNotWorking,
   type TaskTimeForDay,
-} from '../lib/queries';
-import { useThemeColors, type ThemeColors } from '../lib/theme';
-import type { Project } from '../lib/types';
+} from '../../lib/queries';
+import { useThemeColors, type ThemeColors } from '../../lib/theme';
+import type { Project } from '../../lib/types';
 
 type Mode = 'day' | 'week';
 
@@ -54,12 +56,19 @@ export default function ReportsScreen() {
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
   const [mode, setMode] = useState<Mode>('day');
-  const [selectedDate, setSelectedDate] = useState(() => new Date());
+  // ?day=YYYY-MM-DD opens that day (e.g. the oldest day still to register).
+  const params = useLocalSearchParams<{ day?: string }>();
+  const [selectedDate, setSelectedDate] = useState(() =>
+    params.day && /^\d{4}-\d{2}-\d{2}$/.test(params.day) ? fromDateKey(params.day) : new Date()
+  );
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [tasks, setTasks] = useState<TaskTimeForDay[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [weekTotals, setWeekTotals] = useState<Record<string, number>>({});
   const [gaps, setGaps] = useState<Gap[]>([]);
+  // Company time system: registered days, and the days still to register.
+  const [registered, setRegistered] = useState<Set<string>>(new Set());
+  const [pending, setPending] = useState<string[]>([]);
   const { session } = useSession();
   const userId = session?.user.id;
 
@@ -100,6 +109,7 @@ export default function ReportsScreen() {
       }
       setWeekTotals(map);
     }
+    await loadRegistration();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [db, mode, dayString, toDateString(weekStart), userId]);
 
@@ -110,6 +120,37 @@ export default function ReportsScreen() {
       reload();
     }, [reload])
   );
+
+  async function loadRegistration() {
+    const today = new Date();
+    const todayKey = toDateString(today);
+    const from = toDateString(addDays(today, -REGISTRATION_LOOKBACK_DAYS));
+    const [rows, projectRows, days] = await Promise.all([
+      getDayProjectTotals(db, from, todayKey),
+      listProjects(db),
+      loadRegisteredDays(userId, from),
+    ]);
+    const work = new Set(projectRows.filter((p) => p.kind === 'work').map((p) => p.id));
+    const byDay: Record<string, number> = {};
+    for (const r of rows) {
+      if (r.project_id && work.has(r.project_id)) byDay[r.day] = (byDay[r.day] ?? 0) + r.total_seconds;
+    }
+    setRegistered(days);
+    setPending(pendingRegistration(byDay, days, todayKey));
+  }
+
+  async function toggleRegistered(days: string[], value: boolean) {
+    if (!userId) {
+      showAlert('Sign in needed', 'Registered days are saved to your account.');
+      return;
+    }
+    try {
+      await Promise.all(days.map((d) => setDayRegistered(userId, d, value)));
+      await loadRegistration();
+    } catch (err) {
+      showAlert('Could not save', err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const hhmm = (d: Date) => formatMin(d.getHours() * 60 + d.getMinutes());
 
@@ -183,6 +224,23 @@ export default function ReportsScreen() {
         </Pressable>
       </View>
 
+      {pending.length > 0 && (
+        <Pressable
+          style={styles.pendingBanner}
+          onPress={() => {
+            setSelectedDate(fromDateKey(pending[0]));
+            setMode('day');
+          }}
+        >
+          <Text style={styles.pendingText}>
+            {pending.length} day{pending.length > 1 ? 's' : ''} to register in the company system ·{' '}
+            {pending.slice(0, 5).map((d) => formatDateDMY(d).slice(0, 5)).join(', ')}
+            {pending.length > 5 ? '…' : ''}
+          </Text>
+          <Text style={styles.pendingAction}>Open {'>'}</Text>
+        </Pressable>
+      )}
+
       {mode === 'day' ? (
         <>
           <View style={styles.dateNav}>
@@ -217,6 +275,17 @@ export default function ReportsScreen() {
           <Text style={styles.totalText}>
             Work total: {tasks.length === 0 ? '0s' : formatDuration(totalSeconds)}
           </Text>
+
+          {(totalSeconds > 0 || registered.has(dayString)) && (
+            <Pressable
+              style={[styles.registerRow, registered.has(dayString) && styles.registerRowDone]}
+              onPress={() => toggleRegistered([dayString], !registered.has(dayString))}
+            >
+              <Text style={[styles.registerText, registered.has(dayString) && styles.registerTextDone]}>
+                {registered.has(dayString) ? '✓ Registered in company system' : '○ Not registered yet · tap when done'}
+              </Text>
+            </Pressable>
+          )}
 
           <FlatList
             style={styles.list}
@@ -303,10 +372,27 @@ export default function ReportsScreen() {
                   <Text style={styles.weekBarValue}>
                     {seconds > 0 ? formatDuration(seconds) : '—'}
                   </Text>
+                  <Text style={[styles.weekBarReg, !registered.has(key) && styles.weekBarRegPending]}>
+                    {registered.has(key) ? '✓' : seconds > 0 ? '○' : ' '}
+                  </Text>
                 </Pressable>
               );
             })}
           </View>
+          <Text style={styles.weekLegend}>✓ registered in company system · ○ not yet</Text>
+          {(() => {
+            const todayKey = toDateString(new Date());
+            const toMark = weekDays
+              .map(toDateString)
+              .filter((k) => k <= todayKey && (weekTotals[k] ?? 0) > 0 && !registered.has(k));
+            return toMark.length > 0 ? (
+              <Pressable style={styles.registerRow} onPress={() => toggleRegistered(toMark, true)}>
+                <Text style={styles.registerText}>
+                  Mark {toMark.length} day{toMark.length > 1 ? 's' : ''} of this week as registered
+                </Text>
+              </Pressable>
+            ) : null;
+          })()}
         </>
       )}
     </View>
@@ -397,5 +483,32 @@ function createStyles(c: ThemeColors) {
     weekBarFill: { width: '100%', backgroundColor: c.accent, borderRadius: 6 },
     weekBarLabel: { fontSize: 12, color: c.textSecondary, marginTop: 8, fontWeight: '600' },
     weekBarValue: { fontSize: 10, color: c.textMuted, marginTop: 2 },
+    weekBarReg: { fontSize: 12, color: c.text, marginTop: 2, fontWeight: '700' },
+    weekBarRegPending: { color: c.warning },
+    weekLegend: { textAlign: 'center', fontSize: 12, color: c.textMuted, marginTop: 12 },
+    pendingBanner: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      marginHorizontal: 16,
+      marginTop: 12,
+      padding: 10,
+      borderRadius: 8,
+      backgroundColor: c.warningBg,
+    },
+    pendingText: { flex: 1, fontSize: 13, color: c.warning },
+    pendingAction: { fontSize: 13, fontWeight: '600', color: c.warning },
+    registerRow: {
+      alignSelf: 'center',
+      marginTop: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: c.border,
+    },
+    registerRowDone: { backgroundColor: c.surfaceAlt, borderColor: c.surfaceAlt },
+    registerText: { fontSize: 13, color: c.link, fontWeight: '600' },
+    registerTextDone: { color: c.text },
   });
 }
