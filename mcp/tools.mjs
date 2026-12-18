@@ -97,6 +97,23 @@ export function registerTools(server, { rest, userId }) {
     .describe('Checklist items inside the task (strings, or {text, done}). Replaces the whole list; [] or null clears it.');
   const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
 
+  // Task categories: optional type of work (e.g. 'Configuration'), free text, shown in the app's
+  // category picker. Reuse an existing one (see list_categories) rather than inventing near-duplicates.
+  const categorySchema = z
+    .string()
+    .max(60)
+    .nullable()
+    .optional()
+    .describe("Optional type of work, e.g. 'Configuration', 'Specification', 'Development', 'Testing', 'Support'. Prefer one from list_categories; null clears it.");
+  const cleanCategory = (text) => {
+    const t = String(text ?? '').trim().replace(/\s+/g, ' ');
+    return t ? t.charAt(0).toUpperCase() + t.slice(1) : null;
+  };
+  // Same as effectiveCategory in lib/categories.ts.
+  const effectiveCategory = (t) =>
+    (t.category && t.category.trim()) || (t.link_kind === 'minutes' ? 'Minutes' : t.link_kind === 'prep' ? 'Meeting prep' : t.task_type === 'meeting' ? 'Meeting' : null);
+  const DEFAULT_CATEGORIES = ['Configuration', 'Specification', 'Development', 'Testing', 'Support', 'Meeting prep', 'Minutes'];
+
   // Personal projects take no due date, except meetings, repeating tasks and meeting follow-ups.
   const checkDueDate = (project, t) => {
     if (t.due_date && project.kind === 'personal' && t.task_type !== 'meeting' && !t.repeat_days && !t.linked_meeting_id) {
@@ -186,14 +203,18 @@ export function registerTools(server, { rest, userId }) {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
         status: z.enum(STATUSES).optional(),
         include_finished: z.boolean().optional().describe('Also include done and cancelled (default false)'),
+        category: z.string().optional().describe("Only tasks in this category (case-insensitive), e.g. 'Configuration'"),
+        unclassified: z.boolean().optional().describe('Only tasks with no category yet (meetings and meeting follow-ups excluded; they count as Meeting / Minutes / Meeting prep)'),
       },
       annotations: readOnly,
     },
-    safe(async ({ project, status, include_finished }) => {
+    safe(async ({ project, status, include_finished, category, unclassified }) => {
       let q = `tasks?user_id=eq.${await userId()}&select=*&order=created_at.desc`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
       if (status) q += `&status=eq.${status}`;
       else if (!include_finished) q += `&status=in.(not_started,in_progress)`;
+      if (category) q += `&category=ilike.${enc(category.trim().replace(/[%_*]/g, ''))}`;
+      if (unclassified) q += `&or=(category.is.null,category.eq.)&task_type=neq.meeting&link_kind=is.null&status=neq.cancelled`;
       const [tasks, projects] = await Promise.all([rest('GET', q), listProjects()]);
       const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
       return tasks.map((t) => showTask(t, names));
@@ -211,6 +232,7 @@ export function registerTools(server, { rest, userId }) {
         description: z.string().optional().describe('Details, ideally with a "Done when…" acceptance criterion'),
         due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('YYYY-MM-DD'),
         estimate_hours: z.number().positive().max(1000).optional().describe('Estimated hours, e.g. 1.5 (not for meetings)'),
+        category: categorySchema,
         task_type: z.enum(['task', 'meeting']).optional().describe("'meeting' = fixed time slot on due_date (planned first, on its day)"),
         start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
         end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
@@ -225,7 +247,7 @@ export function registerTools(server, { rest, userId }) {
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
@@ -246,6 +268,7 @@ export function registerTools(server, { rest, userId }) {
         updated_at: now,
         total_time_seconds: 0,
         estimate_hours: task_type === 'meeting' ? null : estimate_hours ?? null,
+        category: task_type === 'meeting' ? null : cleanCategory(category),
         task_type: task_type ?? 'task',
         start_time: task_type === 'meeting' ? start_time : null,
         end_time: task_type === 'meeting' ? end_time : null,
@@ -266,7 +289,7 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'update_task',
     {
-      description: 'Update a task: title, description, status, due date, estimate, week pin, project, checklist (whole list), waiting-on, or meeting minutes/preparation. Tasks cannot be deleted; use status "cancelled" instead. To tick or add single checklist items use edit_checklist.',
+      description: 'Update a task: title, description, status, due date, estimate, category, week pin, project, checklist (whole list), waiting-on, or meeting minutes/preparation. Tasks cannot be deleted; use status "cancelled" instead. To tick or add single checklist items use edit_checklist.',
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -275,6 +298,7 @@ export function registerTools(server, { rest, userId }) {
         due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
         project: z.string().optional().describe('Move to this project (id, name, alias or workspace folder)'),
         estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
+        category: categorySchema,
         task_type: z.enum(['task', 'meeting']).optional(),
         start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
         end_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
@@ -296,6 +320,7 @@ export function registerTools(server, { rest, userId }) {
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
       if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
       if (patch.prep_hours === 0) patch.prep_hours = null;
+      if (patch.category !== undefined) patch.category = cleanCategory(patch.category);
       if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
@@ -485,6 +510,90 @@ export function registerTools(server, { rest, userId }) {
         await rest('PATCH', `tasks?id=eq.${enc(task.id)}&user_id=eq.${uid}`, { total_time_seconds: total, updated_at: nowIso() });
       }
       return session;
+    })
+  );
+
+  server.registerTool(
+    'list_categories',
+    {
+      description: 'List the task categories in use (plus the default ones) with how many tasks each has, and how many tasks are still unclassified.',
+      inputSchema: {},
+      annotations: readOnly,
+    },
+    safe(async () => {
+      const tasks = await rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind`);
+      const counts = new Map(DEFAULT_CATEGORIES.map((c) => [c.toLowerCase(), { category: c, tasks: 0 }]));
+      let unclassified = 0;
+      for (const t of tasks) {
+        const c = effectiveCategory(t);
+        if (!c) {
+          unclassified++;
+          continue;
+        }
+        const k = c.toLowerCase();
+        if (!counts.has(k)) counts.set(k, { category: c, tasks: 0 });
+        counts.get(k).tasks++;
+      }
+      return { categories: [...counts.values()], unclassified_tasks: unclassified };
+    })
+  );
+
+  server.registerTool(
+    'get_estimate_accuracy',
+    {
+      description:
+        "How far João's estimates are from the time he actually logged, per category and per project, over done one-off tasks with an estimate (meetings and repeating tasks left out). ratio = logged / estimated (1.4 = takes 40% longer). Use it to make planning more realistic, e.g. scale a Configuration estimate by its ratio.",
+      inputSchema: {
+        since: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Only tasks finished on or after this date (YYYY-MM-DD); default 90 days ago'),
+        project: z.string().optional().describe('Only this project (id, name, alias or workspace folder)'),
+      },
+      annotations: readOnly,
+    },
+    safe(async ({ since, project }) => {
+      const uid = await userId();
+      const from = since ?? new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+      let q = `tasks?user_id=eq.${uid}&status=eq.done&estimate_hours=gt.0&total_time_seconds=gt.0&task_type=neq.meeting&select=id,title,project_id,category,task_type,link_kind,repeat_days,estimate_hours,total_time_seconds,updated_at`;
+      if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
+      const [rows, projects] = await Promise.all([rest('GET', q), listProjects()]);
+      const oneOff = rows.filter((t) => !t.repeat_days);
+      // Finished = last time logged on the task, else its last update.
+      const last = new Map();
+      for (let i = 0; i < oneOff.length; i += 100) {
+        const ids = oneOff.slice(i, i + 100).map((t) => enc(t.id));
+        const sessions = await rest('GET', `time_sessions?user_id=eq.${uid}&task_id=in.(${ids.join(',')})&select=task_id,start_time,end_time`);
+        for (const s of sessions) {
+          const end = s.end_time ?? s.start_time;
+          if (!last.has(s.task_id) || end > last.get(s.task_id)) last.set(s.task_id, end);
+        }
+      }
+      const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
+      const tasks = oneOff
+        .map((t) => ({ ...t, finished: String(last.get(t.id) ?? t.updated_at).slice(0, 10), category: effectiveCategory(t) }))
+        .filter((t) => t.finished >= from);
+      const round = (n) => Math.round(n * 100) / 100;
+      const group = (keyOf) => {
+        const m = new Map();
+        for (const t of tasks) {
+          const k = keyOf(t);
+          const g = m.get(k) ?? { name: k, tasks: 0, estimated_hours: 0, logged_hours: 0 };
+          g.tasks++;
+          g.estimated_hours += Number(t.estimate_hours);
+          g.logged_hours += t.total_time_seconds / 3600;
+          m.set(k, g);
+        }
+        return [...m.values()]
+          .map((g) => ({ ...g, estimated_hours: round(g.estimated_hours), logged_hours: round(g.logged_hours), ratio: round(g.logged_hours / g.estimated_hours) }))
+          .sort((a, b) => b.estimated_hours - a.estimated_hours);
+      };
+      return {
+        since: from,
+        overall: group(() => 'All')[0] ?? null,
+        by_category: group((t) => t.category ?? 'Not classified'),
+        by_project: group((t) => names[t.project_id] ?? t.project_id),
+        tasks: tasks
+          .sort((a, b) => b.finished.localeCompare(a.finished))
+          .map((t) => ({ id: t.id, title: t.title, project: names[t.project_id] ?? null, category: t.category, estimate_hours: Number(t.estimate_hours), logged_hours: round(t.total_time_seconds / 3600), finished: t.finished })),
+      };
     })
   );
 

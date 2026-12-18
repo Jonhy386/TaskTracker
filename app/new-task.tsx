@@ -1,4 +1,5 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
+import { CategoryPicker, EstimateHint } from '../components/CategoryPicker';
 import { EMPTY_MEETING, MeetingFields, meetingFieldsOrError, type MeetingDraft } from '../components/MeetingFields';
 import { Picker } from '@react-native-picker/picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -40,6 +41,7 @@ export default function NewTaskScreen() {
   const [projectId, setProjectId] = useState<string | null>(prefillProjectId || null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [estimate, setEstimate] = useState('');
+  const [category, setCategory] = useState<string | null>(null);
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -76,6 +78,7 @@ export default function NewTaskScreen() {
       await createTask(db, {
         ...meetingResult.fields,
         estimate_hours: estimateHours,
+        category: meeting.type === 'meeting' ? null : category,
         title: title.trim(),
         description: description.trim() || null,
         project_id: projectId,
@@ -140,6 +143,9 @@ export default function NewTaskScreen() {
 
       {meeting.type === 'task' && (
         <>
+          <Text style={styles.label}>Category (optional)</Text>
+          <CategoryPicker value={category} onChange={setCategory} />
+
           <Text style={styles.label}>Estimate (hours)</Text>
           <TextInput
             style={styles.input}
@@ -149,6 +155,7 @@ export default function NewTaskScreen() {
             placeholderTextColor={c.textMuted}
             keyboardType="decimal-pad"
           />
+          <EstimateHint category={category} />
         </>
       )}
 
