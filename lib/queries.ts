@@ -131,6 +131,7 @@ export async function createTask(
     repeat_days?: string | null;
     start_date?: string | null;
     lead_days?: number | null;
+    category?: string | null;
   }
 ): Promise<Task> {
   const id = generateId();
@@ -140,8 +141,8 @@ export async function createTask(
     fields = { ...fields, due_date: null };
   }
   await db.runAsync(
-    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days)
-     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, category)
+     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     fields.title,
     fields.description ?? null,
@@ -155,7 +156,8 @@ export async function createTask(
     fields.end_time ?? null,
     fields.repeat_days ?? null,
     fields.start_date ?? null,
-    fields.lead_days ?? null
+    fields.lead_days ?? null,
+    fields.category ?? null
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
   return {
@@ -178,13 +180,14 @@ export async function createTask(
     lead_days: fields.lead_days ?? null,
     done_dates: null,
     created_by: null,
+    category: fields.category ?? null,
   };
 }
 
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category'>>
 ): Promise<void> {
   if (fields.due_date) {
     // Personal projects don't take due dates (see dueDateAllowed).

@@ -46,6 +46,8 @@ import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask, meetingHours, nextOpenOccurrence, occursOn } from '../../lib/meetings';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
+import { CategoryPicker, EstimateHint } from '../../components/CategoryPicker';
+import { effectiveCategory } from '../../lib/categories';
 import { dueDateAllowed } from '../../lib/meetings';
 import { minutesHours, syncMeetingLinks, wantsMinutes } from '../../lib/meetingLinks';
 import { isWorkDay, fromDateKey } from '../../lib/workCalendar';
@@ -84,6 +86,8 @@ export function TaskDetail({
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [estimate, setEstimate] = useState('');
+  const [category, setCategory] = useState<string | null>(null);
+  const [classifying, setClassifying] = useState(false);
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
@@ -113,6 +117,7 @@ export function TaskDetail({
       setProjectId(taskRow.project_id);
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
       setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
+      setCategory(taskRow.category ?? null);
       setMeeting(draftFromTask(taskRow));
       setWaitingOn(taskRow.waiting_on ?? '');
       setWaitingUntil(taskRow.waiting_until ? parseDateString(taskRow.waiting_until) : null);
@@ -218,6 +223,7 @@ export function TaskDetail({
     await updateTask(db, task!.id, {
       ...meetingResult.fields,
       estimate_hours: estimateHours,
+      category: isMtg ? task!.category ?? null : category,
       title: title.trim(),
       description: description.trim() || null,
       project_id: projectId,
@@ -296,6 +302,9 @@ export function TaskDetail({
 
           {meeting.type === 'task' && (
             <>
+              <Text style={styles.label}>Category (optional)</Text>
+              <CategoryPicker value={category} onChange={setCategory} />
+
               <Text style={styles.label}>Estimate (hours)</Text>
               <TextInput
                 style={styles.input}
@@ -305,6 +314,7 @@ export function TaskDetail({
                 placeholderTextColor={c.textMuted}
                 keyboardType="decimal-pad"
               />
+              <EstimateHint category={category} />
 
               <Text style={styles.label}>Waiting on (someone else)</Text>
               <TextInput
@@ -514,6 +524,31 @@ export function TaskDetail({
             </Text>
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
+          {!isMeeting(task) && !task.link_kind && (
+            <View style={{ marginTop: 10 }}>
+              <Pressable onPress={() => setClassifying((v) => !v)} hitSlop={6}>
+                <Text style={styles.metaText}>
+                  {task.category ? `Category: ${task.category}` : 'Not classified'}
+                  <Text style={{ color: c.link }}>{classifying ? '  Close' : task.category ? '  Change' : '  Classify'}</Text>
+                </Text>
+              </Pressable>
+              {classifying && (
+                <View style={{ marginTop: 8 }}>
+                  <CategoryPicker
+                    value={task.category ?? null}
+                    onChange={async (cat) => {
+                      await updateTask(db, task.id, { category: cat });
+                      setClassifying(false);
+                      refresh();
+                    }}
+                  />
+                </View>
+              )}
+            </View>
+          )}
+          {(isMeeting(task) || !!task.link_kind) && (
+            <Text style={styles.metaText}>Category: {effectiveCategory(task)}</Text>
+          )}
 
           {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && !isRepeatingTask(task) && (() => {
             const thisWeek = toDateKey(startOfWeek(new Date()));

@@ -64,6 +64,8 @@ export interface Task {
   /** Follow-up tasks: the meeting they belong to, and which kind. */
   linked_meeting_id?: string | null;
   link_kind?: LinkKind | null;
+  /** Optional type of work, e.g. 'Configuration' (see lib/categories.ts). */
+  category?: string | null;
 }
 
 export interface TimeSession {

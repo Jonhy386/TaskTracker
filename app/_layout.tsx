@@ -108,6 +108,8 @@ export default function RootLayout() {
           <Stack.Screen name="ideas" options={{ title: 'Ideas' }} />
           <Stack.Screen name="calendar" options={{ title: 'Calendar' }} />
           <Stack.Screen name="log-time" options={{ title: 'Log Time' }} />
+          <Stack.Screen name="estimates" options={{ title: 'Estimates vs actual' }} />
+          <Stack.Screen name="classify" options={{ title: 'Unclassified tasks' }} />
           <Stack.Screen
             name="edit-session"
             options={{ title: 'Time Entry', presentation: 'modal' }}
