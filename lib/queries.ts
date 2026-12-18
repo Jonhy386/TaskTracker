@@ -814,6 +814,22 @@ export async function listNotWorkingOverlapping(
   return rows.filter((r) => new Date(r.end_time).getTime() > fromMs);
 }
 
+/** id -> title for the given tasks (missing ids are left out). */
+export async function getTaskTitles(db: SQLiteDatabase, ids: string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return new Map();
+  const rows = await db.getAllAsync<{ id: string; title: string }>(
+    `SELECT id, title FROM tasks WHERE id IN (${unique.map(() => '?').join(', ')})`,
+    ...unique
+  );
+  return new Map(rows.map((r) => [r.id, r.title]));
+}
+
+export async function deleteNotWorking(db: SQLiteDatabase, id: string): Promise<void> {
+  await db.runAsync('DELETE FROM not_working WHERE id = ?', id);
+  await enqueueSync(db, 'not_working', id, 'delete');
+}
+
 export async function markNotWorking(db: SQLiteDatabase, start: string, end: string): Promise<void> {
   const id = generateId();
   await db.runAsync('INSERT INTO not_working (id, start_time, end_time) VALUES (?, ?, ?)', id, start, end);
