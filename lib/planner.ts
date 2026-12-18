@@ -260,6 +260,14 @@ export function planWeek(opts: {
     left[i] = Math.max(0, left[i]);
   });
 
+  // Daily buffer: keep some time free each work day for unplanned work. Only
+  // the auto planner respects it; meetings and moves by hand can still use it.
+  const buffer = Math.max(0, (settings.bufferMinutes ?? 0) / 60);
+  days.forEach((day, i) => {
+    if (day.capacity <= 0 || buffer <= 0) return;
+    left[i] = round(Math.max(0, left[i] - Math.min(buffer, day.capacity)));
+  });
+
   const byUnitRules = (a: Unit, b: Unit) => byRules(asTask(a), asTask(b));
   const pinned = units.filter((u) => isAuto(u) && u.task.pinned_week === weekKey).sort(byUnitRules);
   const rest = units.filter((u) => isAuto(u) && u.task.pinned_week !== weekKey).sort(byUnitRules);

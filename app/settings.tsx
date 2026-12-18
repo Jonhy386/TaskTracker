@@ -82,6 +82,7 @@ export default function SettingsScreen() {
   const [hoursText, setHoursText] = useState(
     String(getCachedWorkSettings().hoursPerDay),
   );
+  const [bufferText, setBufferText] = useState(String(getCachedWorkSettings().bufferMinutes));
   const [showDayOffPicker, setShowDayOffPicker] = useState(false);
   const [timesText, setTimesText] = useState(() => timesToText(getCachedWorkSettings()));
   const [tab, setTab] = useState<"schedule" | "projects" | "general">(
@@ -101,6 +102,7 @@ export default function SettingsScreen() {
       const ws = await loadWorkSettings(session.user.id);
       setWork(ws);
       setHoursText(String(ws.hoursPerDay));
+      setBufferText(String(ws.bufferMinutes));
       setTimesText(timesToText(ws));
     }
   }, [db, session]);
@@ -127,6 +129,18 @@ export default function SettingsScreen() {
     }
     setHoursText(String(h));
     if (h !== work.hoursPerDay) updateWork({ ...work, hoursPerDay: h });
+  }
+
+  /** Daily buffer in minutes (0 = none): time the auto planner leaves free. */
+  function handleBufferBlur() {
+    const m = bufferText.trim() === "" ? 0 : Math.round(Number(bufferText.replace(",", ".")));
+    if (!Number.isFinite(m) || m < 0 || m > work.hoursPerDay * 60) {
+      setBufferText(String(work.bufferMinutes));
+      showAlert("Invalid buffer", "Enter minutes per day, e.g. 30 (0 = no buffer)");
+      return;
+    }
+    setBufferText(String(m));
+    if (m !== work.bufferMinutes) updateWork({ ...work, bufferMinutes: m });
   }
 
   /** Day start + lunch: empty lunch fields = no lunch break. */
@@ -375,6 +389,19 @@ export default function SettingsScreen() {
             onSubmitEditing={handleHoursBlur}
             keyboardType="decimal-pad"
           />
+
+          <Text style={styles.fieldLabel}>Daily buffer (minutes)</Text>
+          <TextInput
+            style={[styles.input, styles.hoursInput]}
+            value={bufferText}
+            onChangeText={setBufferText}
+            onBlur={handleBufferBlur}
+            onSubmitEditing={handleBufferBlur}
+            keyboardType="number-pad"
+          />
+          <Text style={styles.helperText}>
+            Kept free each work day for unplanned work. Plan my week won't fill it automatically; you can still plan into it by hand.
+          </Text>
 
           <View style={{ flexDirection: "row", gap: 12 }}>
             <View>

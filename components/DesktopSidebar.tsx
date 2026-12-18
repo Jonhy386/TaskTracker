@@ -21,6 +21,7 @@ type Route =
   | '/needs-review'
   | '/estimates'
   | '/classify'
+  | '/categories'
   | '/settings';
 
 // Same destinations as the phone's tab bar + More screen, flattened into one
@@ -39,6 +40,7 @@ const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Needs Review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
+  { label: 'Categories', icon: '🗂️', route: '/categories' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },
 ];
 

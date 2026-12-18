@@ -91,7 +91,9 @@ export default function PlanWeekScreen() {
   const [moves, setMoves] = useState<PlanMoves>({});
   // Hours per task already in saved plans of other weeks (for the Unplanned list).
   const [elsewhere, setElsewhere] = useState<Record<string, number>>({});
-  const [workOnly, setWorkOnly] = useState(false);
+  // Unplanned list: work tasks only by default; personal ones one tap away.
+  const [workOnly, setWorkOnly] = useState(true);
+  const [bufferMinutes, setBufferMinutes] = useState(0);
   const [pickDayFor, setPickDayFor] = useState<string | null>(null);
   const [boardWidth, setBoardWidth] = useState(0);
 
@@ -126,6 +128,7 @@ export default function PlanWeekScreen() {
           loadPlannedElsewhere(userId, toDateKey(week), toDateKey(startOfWeek(new Date()))),
         ]);
         setElsewhere(other);
+        loadWorkSettings(userId).then((s) => setBufferMinutes(s.bufferMinutes));
         setTasks(taskRows);
         setProjects(projectRows);
         setDefaultRules(defaults);
@@ -159,6 +162,7 @@ export default function PlanWeekScreen() {
     ]);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
     setElsewhere(plannedElsewhere);
+    setBufferMinutes(settings.bufferMinutes);
     setTasks(taskRows);
     setProjects(projectRows);
     const plan = planWeek({
@@ -460,8 +464,13 @@ export default function PlanWeekScreen() {
     </View>
   );
 
+  // This week: days already gone are hidden (other weeks show every day).
+  const todayKey = toDateKey(new Date());
+  const isThisWeek = weekKey === toDateKey(startOfWeek(new Date()));
   const visibleDays = days.filter(
-    (d) => d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day')
+    (d) =>
+      !(isThisWeek && d.date < todayKey) &&
+      (d.capacity > 0 || d.items.length > 0 || (d.reason && d.reason !== 'Not a work day'))
   );
 
   // Desktop board layout, from the board's measured width. Wide: day columns
@@ -656,6 +665,9 @@ export default function PlanWeekScreen() {
         </View>
       )}
       <Text style={styles.helper}>
+        {bufferMinutes > 0
+          ? `The auto plan keeps ${formatHours(bufferMinutes / 60)} a day free for unplanned work (Settings › Schedule); you can still drag tasks into it. `
+          : ''}
         The auto plan uses Work projects only. Drag ≡ to move a task to another day or out of the week (saved
         straight away). 🗓 Meetings are fixed to their day; {isDesktop ? 'click' : 'tap'} On/Off to leave one out.
       </Text>

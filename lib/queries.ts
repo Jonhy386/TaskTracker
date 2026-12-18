@@ -5,6 +5,7 @@ import { projectMatchesSearch } from './projectAliases';
 import { dueDateAllowed } from './meetings';
 import type {
   Idea,
+  IdeaEffort,
   PendingCapture,
   PendingCaptureFailureReason,
   Project,
@@ -729,7 +730,7 @@ export async function createIdea(
     now
   );
   await enqueueSync(db, 'ideas', id, 'upsert');
-  return { id, title, body, project_id: projectId, created_at: now, created_by: null };
+  return { id, title, body, project_id: projectId, created_at: now, created_by: null, effort: null, priority: null };
 }
 
 export async function listIdeas(db: SQLiteDatabase, search?: string): Promise<Idea[]> {
@@ -749,6 +750,16 @@ export async function setIdeaProject(
   projectId: string | null
 ): Promise<void> {
   await db.runAsync('UPDATE ideas SET project_id = ? WHERE id = ?', projectId, ideaId);
+  await enqueueSync(db, 'ideas', ideaId, 'upsert');
+}
+
+export async function setIdeaEffort(db: SQLiteDatabase, ideaId: string, effort: IdeaEffort | null): Promise<void> {
+  await db.runAsync('UPDATE ideas SET effort = ? WHERE id = ?', effort, ideaId);
+  await enqueueSync(db, 'ideas', ideaId, 'upsert');
+}
+
+export async function setIdeaPriority(db: SQLiteDatabase, ideaId: string, priority: number | null): Promise<void> {
+  await db.runAsync('UPDATE ideas SET priority = ? WHERE id = ?', priority, ideaId);
   await enqueueSync(db, 'ideas', ideaId, 'upsert');
 }
 
