@@ -230,3 +230,12 @@ alter table registered_days enable row level security;
 drop policy if exists "own rows" on registered_days;
 create policy "own rows" on registered_days for all
   using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- See migrations/2026-12-plan-quick-wins.sql
+-- Daily buffer, idea effort/priority, task category list (Dec 2026).
+alter table user_settings add column if not exists daily_buffer_minutes int not null default 30;
+alter table ideas add column if not exists effort text;
+alter table ideas drop constraint if exists ideas_effort_check;
+alter table ideas add constraint ideas_effort_check check (effort is null or effort in ('quick_win', 'long_view'));
+alter table ideas add column if not exists priority int;
+alter table user_settings add column if not exists categories text[]; -- seeded by the migration

@@ -8,9 +8,19 @@ import { SwipeableRow } from '../components/SwipeableRow';
 import { showAlert } from '../lib/alert';
 import { formatDateTimeDMY } from '../lib/format';
 import { hapticWarning } from '../lib/haptics';
-import { deleteIdea, listIdeas, listProjects, setIdeaProject } from '../lib/queries';
+import { deleteIdea, listIdeas, listProjects, setIdeaEffort, setIdeaPriority, setIdeaProject } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
-import type { Idea, Project } from '../lib/types';
+import type { Idea, IdeaEffort, Project } from '../lib/types';
+
+const EFFORT_LABEL: Record<IdeaEffort, string> = { quick_win: '⚡ Quick win', long_view: '🔭 Long view' };
+type EffortFilter = 'all' | IdeaEffort;
+
+/** Ranked ideas first (1, 2, 3…), then the rest, newest first. */
+function byPriority(a: Idea, b: Idea) {
+  if (a.priority != null && b.priority != null && a.priority !== b.priority) return a.priority - b.priority;
+  if ((a.priority == null) !== (b.priority == null)) return a.priority == null ? 1 : -1;
+  return b.created_at.localeCompare(a.created_at);
+}
 
 export default function IdeasScreen() {
   const db = useSQLiteContext();
@@ -23,6 +33,8 @@ export default function IdeasScreen() {
   const [ideas, setIdeas] = useState<Idea[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [search, setSearch] = useState('');
+  const [effortFilter, setEffortFilter] = useState<EffortFilter>('all');
+  const [sortByPriority, setSortByPriority] = useState(true);
 
   const reload = useCallback(async () => {
     const [ideaRows, projectRows] = await Promise.all([
@@ -42,6 +54,35 @@ export default function IdeasScreen() {
   );
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
+  const shownIdeas = ideas
+    .filter((i) => effortFilter === 'all' || i.effort === effortFilter)
+    .sort(sortByPriority ? byPriority : (a, b) => b.created_at.localeCompare(a.created_at));
+
+  function handleSetEffort(idea: Idea) {
+    const pick = (effort: IdeaEffort | null) => async () => {
+      await setIdeaEffort(db, idea.id, effort);
+      reload();
+    };
+    showAlert('Effort', idea.title, [
+      { text: EFFORT_LABEL.quick_win, onPress: pick('quick_win') },
+      { text: EFFORT_LABEL.long_view, onPress: pick('long_view') },
+      ...(idea.effort ? [{ text: 'Clear', onPress: pick(null) }] : []),
+      { text: 'Cancel', style: 'cancel' as const },
+    ]);
+  }
+
+  function handleSetPriority(idea: Idea) {
+    const pick = (priority: number | null) => async () => {
+      await setIdeaPriority(db, idea.id, priority);
+      reload();
+    };
+    const ranks = Array.from({ length: 10 }, (_, i) => i + 1);
+    showAlert('Priority (1 = do first)', idea.title, [
+      ...ranks.map((n) => ({ text: String(n), onPress: pick(n) })),
+      ...(idea.priority != null ? [{ text: 'Clear', onPress: pick(null) }] : []),
+      { text: 'Cancel', style: 'cancel' as const },
+    ]);
+  }
 
   function handleDelete(idea: Idea) {
     showAlert('Delete this idea?', idea.title, [
@@ -98,17 +139,36 @@ export default function IdeasScreen() {
       numColumns={columns}
       style={styles.container}
       contentContainerStyle={[styles.content, isDesktop && styles.contentDesktop]}
-      data={ideas}
+      data={shownIdeas}
       keyExtractor={(i) => i.id}
       ListHeaderComponent={
-        <TextInput
-          style={[styles.searchInput, isDesktop && { marginHorizontal: 6, maxWidth: 420 }]}
-          value={search}
-          onChangeText={setSearch}
-          placeholder="🔍 Search ideas"
-          placeholderTextColor={c.textMuted}
-          clearButtonMode="while-editing"
-        />
+        <View style={isDesktop ? { marginHorizontal: 6 } : undefined}>
+          <TextInput
+            style={[styles.searchInput, isDesktop && { maxWidth: 420 }]}
+            value={search}
+            onChangeText={setSearch}
+            placeholder="🔍 Search ideas"
+            placeholderTextColor={c.textMuted}
+            clearButtonMode="while-editing"
+          />
+          <View style={styles.filterRow}>
+            {(['all', 'quick_win', 'long_view'] as EffortFilter[]).map((f) => (
+              <Pressable
+                key={f}
+                style={[styles.filterChip, effortFilter === f && styles.filterChipOn]}
+                onPress={() => setEffortFilter(f)}
+              >
+                <Text style={[styles.filterText, effortFilter === f && styles.filterTextOn]}>
+                  {f === 'all' ? 'All' : EFFORT_LABEL[f]}
+                </Text>
+              </Pressable>
+            ))}
+            <View style={{ flex: 1 }} />
+            <Pressable hitSlop={8} onPress={() => setSortByPriority((v) => !v)}>
+              <Text style={styles.sortText}>{sortByPriority ? 'By priority' : 'Newest first'} ⇅</Text>
+            </Pressable>
+          </View>
+        </View>
       }
       ListEmptyComponent={
         <Text style={styles.emptyText}>
@@ -121,7 +181,19 @@ export default function IdeasScreen() {
           <View style={isDesktop ? styles.gridCell : undefined}>
           <SwipeableRow onDelete={() => handleDelete(item)}>
             <View style={[styles.row, isDesktop && styles.rowDesktop, { borderLeftColor: project?.color ?? c.border }]}>
-              <Text style={styles.title}>{item.title}</Text>
+              <View style={styles.titleRow}>
+                <Pressable onPress={() => handleSetPriority(item)} hitSlop={6}>
+                  <Text style={item.priority != null ? styles.priorityBadge : styles.badgeEmpty}>
+                    {item.priority != null ? `#${item.priority}` : '#–'}
+                  </Text>
+                </Pressable>
+                <Text style={[styles.title, { flex: 1 }]}>{item.title}</Text>
+              </View>
+              <Pressable onPress={() => handleSetEffort(item)} hitSlop={6} style={{ alignSelf: 'flex-start' }}>
+                <Text style={item.effort ? styles.effortTag : styles.badgeEmpty}>
+                  {item.effort ? EFFORT_LABEL[item.effort] : '+ Effort'}
+                </Text>
+              </Pressable>
               <Text style={styles.body}>{item.body}</Text>
 
               <View style={styles.footerRow}>
@@ -173,6 +245,16 @@ function createStyles(c: ThemeColors) {
       marginBottom: 12,
     },
     title: { fontSize: 16, fontWeight: '600', color: c.text },
+    titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+    priorityBadge: { fontSize: 13, fontWeight: '700', color: c.link, minWidth: 26, lineHeight: 22 },
+    badgeEmpty: { fontSize: 12, color: c.textMuted, minWidth: 26, lineHeight: 22 },
+    effortTag: { fontSize: 12, color: c.textSecondary, marginTop: 4, fontWeight: '600' },
+    filterRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12, flexWrap: 'wrap' },
+    filterChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 14, borderWidth: 1, borderColor: c.border },
+    filterChipOn: { backgroundColor: c.accent, borderColor: c.accent },
+    filterText: { fontSize: 12, color: c.text },
+    filterTextOn: { color: c.accentText, fontWeight: '600' },
+    sortText: { fontSize: 12, color: c.link },
     body: { fontSize: 14, color: c.textSecondary, marginTop: 6, lineHeight: 20 },
     footerRow: {
       flexDirection: 'row',

@@ -97,14 +97,15 @@ export function registerTools(server, { rest, userId }) {
     .describe('Checklist items inside the task (strings, or {text, done}). Replaces the whole list; [] or null clears it.');
   const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
 
-  // Task categories: optional type of work (e.g. 'Configuration'), free text, shown in the app's
-  // category picker. Reuse an existing one (see list_categories) rather than inventing near-duplicates.
+  // Task categories: optional type of work (e.g. 'Configuration'). The categories are their own
+  // list (user_settings.categories, managed in the app's More > Categories or with add_category /
+  // rename_category / remove_category); a task holds the name of one of them.
   const categorySchema = z
     .string()
     .max(60)
     .nullable()
     .optional()
-    .describe("Optional type of work, e.g. 'Configuration', 'Specification', 'Development', 'Testing', 'Support'. Prefer one from list_categories; null clears it.");
+    .describe("Optional type of work. Must be one of the categories from list_categories (case doesn't matter); add a new one first with add_category. null clears it.");
   const cleanCategory = (text) => {
     const t = String(text ?? '').trim().replace(/\s+/g, ' ');
     return t ? t.charAt(0).toUpperCase() + t.slice(1) : null;
@@ -113,6 +114,40 @@ export function registerTools(server, { rest, userId }) {
   const effectiveCategory = (t) =>
     (t.category && t.category.trim()) || (t.link_kind === 'minutes' ? 'Minutes' : t.link_kind === 'prep' ? 'Meeting prep' : t.task_type === 'meeting' ? 'Meeting' : null);
   const DEFAULT_CATEGORIES = ['Configuration', 'Specification', 'Development', 'Testing', 'Support', 'Meeting prep', 'Minutes'];
+  const sameCategory = (a, b) => !!a && !!b && cleanCategory(a).toLowerCase() === cleanCategory(b).toLowerCase();
+
+  // The category list, as in lib/categories.ts listCategories.
+  async function categoryList() {
+    const uid = await userId();
+    const [row] = await rest('GET', `user_settings?user_id=eq.${uid}&select=categories`);
+    if (Array.isArray(row?.categories)) return row.categories;
+    const used = await rest('GET', `tasks?user_id=eq.${uid}&category=not.is.null&select=category`);
+    const out = [...DEFAULT_CATEGORIES];
+    for (const t of used) if (t.category.trim() && !out.some((c) => sameCategory(c, t.category))) out.push(t.category.trim());
+    return out;
+  }
+  async function saveCategoryList(list) {
+    const uid = await userId();
+    const rows = await rest('PATCH', `user_settings?user_id=eq.${uid}`, { categories: list, updated_at: nowIso() });
+    if (!rows?.length) await rest('POST', 'user_settings', { user_id: uid, categories: list });
+  }
+  // A task's category must be on the list; returns it spelled as listed.
+  async function resolveCategory(text) {
+    if (text === null || text === undefined) return text;
+    if (!cleanCategory(text)) return null;
+    const list = await categoryList();
+    const hit = list.find((c) => sameCategory(c, text));
+    if (!hit) throw new Error(`"${text}" isn't in the category list (${list.join(', ')}). Use one of these, or add it first with add_category.`);
+    return hit;
+  }
+  // Sets every task in category `from` to `to` (null = unclassified). Returns how many changed.
+  async function retagTasks(from, to) {
+    const uid = await userId();
+    const tasks = await rest('GET', `tasks?user_id=eq.${uid}&category=not.is.null&select=id,category`);
+    const ids = tasks.filter((t) => sameCategory(t.category, from)).map((t) => t.id);
+    if (ids.length) await rest('PATCH', `tasks?user_id=eq.${uid}&id=in.(${ids.map(enc).join(',')})`, { category: to, updated_at: nowIso() });
+    return ids.length;
+  }
 
   // Personal projects take no due date, except meetings, repeating tasks and meeting follow-ups.
   const checkDueDate = (project, t) => {
@@ -120,6 +155,21 @@ export function registerTools(server, { rest, userId }) {
       throw new Error(`"${project.name}" is a personal project: personal tasks don't get due dates (only meetings and repeating tasks do). Leave due_date out.`);
     }
   };
+
+  // Ideas: effort tag and priority order (1 = do first).
+  const ideaEffortSchema = z
+    .enum(['quick_win', 'long_view'])
+    .nullable()
+    .optional()
+    .describe("'quick_win' (can be done in a free hour) or 'long_view' (bigger, needs thought); null clears it");
+  const ideaPrioritySchema = z
+    .number()
+    .int()
+    .min(1)
+    .max(999)
+    .nullable()
+    .optional()
+    .describe('Order to do the ideas in: 1 = first. Several ideas may share a number. null clears it.');
 
   const readOnly = { readOnlyHint: true, destructiveHint: false };
   const write = { readOnlyHint: false, destructiveHint: false };
@@ -268,7 +318,7 @@ export function registerTools(server, { rest, userId }) {
         updated_at: now,
         total_time_seconds: 0,
         estimate_hours: task_type === 'meeting' ? null : estimate_hours ?? null,
-        category: task_type === 'meeting' ? null : cleanCategory(category),
+        category: task_type === 'meeting' ? null : await resolveCategory(category ?? null),
         task_type: task_type ?? 'task',
         start_time: task_type === 'meeting' ? start_time : null,
         end_time: task_type === 'meeting' ? end_time : null,
@@ -320,7 +370,7 @@ export function registerTools(server, { rest, userId }) {
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
       if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
       if (patch.prep_hours === 0) patch.prep_hours = null;
-      if (patch.category !== undefined) patch.category = cleanCategory(patch.category);
+      if (patch.category !== undefined) patch.category = await resolveCategory(patch.category);
       if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
@@ -369,13 +419,19 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'list_ideas',
     {
-      description: "List João's ideas (things captured but not yet planned as tasks), newest first.",
-      inputSchema: { project: z.string().optional().describe('Project id, name, alias or workspace folder') },
+      description:
+        "List João's ideas (things captured but not yet planned as tasks). Default order: by priority (1 = do first), then the unranked ones, newest first. Each idea has effort ('quick_win' / 'long_view' / null) and priority (number or null).",
+      inputSchema: {
+        project: z.string().optional().describe('Project id, name, alias or workspace folder'),
+        effort: z.enum(['quick_win', 'long_view', 'none']).optional().describe("Only ideas with this effort tag ('none' = not tagged yet)"),
+        order: z.enum(['priority', 'newest']).optional().describe('Default: priority'),
+      },
       annotations: readOnly,
     },
-    safe(async ({ project }) => {
-      let q = `ideas?user_id=eq.${await userId()}&select=*&order=created_at.desc`;
+    safe(async ({ project, effort, order }) => {
+      let q = `ideas?user_id=eq.${await userId()}&select=*&order=${order === 'newest' ? 'created_at.desc' : 'priority.asc.nullslast,created_at.desc'}`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
+      if (effort) q += effort === 'none' ? '&effort=is.null' : `&effort=eq.${effort}`;
       const [ideas, projects] = await Promise.all([rest('GET', q), listProjects()]);
       const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
       return ideas.map(({ user_id, ...i }) => ({ ...i, project: i.project_id ? names[i.project_id] ?? null : null }));
@@ -385,15 +441,17 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'create_idea',
     {
-      description: 'Save an idea. It is tagged as created by Claude in the app.',
+      description: 'Save an idea. It is tagged as created by Claude in the app. Ask João for its effort and priority when it fits the conversation.',
       inputSchema: {
         title: z.string().min(1),
         body: z.string().default(''),
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
+        effort: ideaEffortSchema,
+        priority: ideaPrioritySchema,
       },
       annotations: write,
     },
-    safe(async ({ title, body, project }) => {
+    safe(async ({ title, body, project, effort, priority }) => {
       const [row] = await rest('POST', 'ideas', {
         id: uuid(),
         user_id: await userId(),
@@ -402,6 +460,8 @@ export function registerTools(server, { rest, userId }) {
         project_id: project ? (await resolveProject(project)).id : null,
         created_at: nowIso(),
         created_by: 'claude',
+        effort: effort ?? null,
+        priority: priority ?? null,
       });
       return row;
     })
@@ -410,22 +470,27 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'update_idea',
     {
-      description: "Edit an idea: its title, body, or project (null = no project). Ideas can't be deleted from here; João deletes them in the app.",
+      description:
+        "Edit an idea: its title, body, project (null = no project), effort tag or priority. Ideas can't be deleted from here; João deletes them in the app.",
       inputSchema: {
         idea_id: z.string(),
         title: z.string().min(1).optional(),
         body: z.string().optional(),
         project: z.string().nullable().optional().describe('Project id, name, alias or workspace folder; null removes the project'),
+        effort: ideaEffortSchema,
+        priority: ideaPrioritySchema,
       },
       annotations: write,
     },
-    safe(async ({ idea_id, title, body, project }) => {
+    safe(async ({ idea_id, title, body, project, effort, priority }) => {
       await getOne('ideas', idea_id);
       const patch = {};
       if (title !== undefined) patch.title = title;
       if (body !== undefined) patch.body = body;
       if (project !== undefined) patch.project_id = project === null ? null : (await resolveProject(project)).id;
-      if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body or project.');
+      if (effort !== undefined) patch.effort = effort;
+      if (priority !== undefined) patch.priority = priority;
+      if (!Object.keys(patch).length) throw new Error('Nothing to change: pass title, body, project, effort or priority.');
       const [row] = await rest('PATCH', `ideas?id=eq.${enc(idea_id)}&user_id=eq.${await userId()}`, patch);
       return row;
     })
@@ -552,13 +617,17 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'list_categories',
     {
-      description: 'List the task categories in use (plus the default ones) with how many tasks each has, and how many tasks are still unclassified.',
+      description:
+        "List the task category list (the categories tasks can pick from, in order) with how many tasks each has, and how many tasks are still unclassified. Meetings count as 'Meeting' and meeting follow-ups as 'Minutes' / 'Meeting prep' without being classified. A category marked not_in_list is used on tasks but missing from the list (tidy it with rename_category or add_category).",
       inputSchema: {},
       annotations: readOnly,
     },
     safe(async () => {
-      const tasks = await rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind`);
-      const counts = new Map(DEFAULT_CATEGORIES.map((c) => [c.toLowerCase(), { category: c, tasks: 0 }]));
+      const [tasks, list] = await Promise.all([
+        rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind`),
+        categoryList(),
+      ]);
+      const counts = new Map(list.map((c) => [c.toLowerCase(), { category: c, tasks: 0 }]));
       let unclassified = 0;
       for (const t of tasks) {
         const c = effectiveCategory(t);
@@ -567,10 +636,71 @@ export function registerTools(server, { rest, userId }) {
           continue;
         }
         const k = c.toLowerCase();
-        if (!counts.has(k)) counts.set(k, { category: c, tasks: 0 });
+        if (!counts.has(k)) counts.set(k, { category: c, tasks: 0, ...(c === 'Meeting' && !t.category ? {} : { not_in_list: true }) });
         counts.get(k).tasks++;
       }
       return { categories: [...counts.values()], unclassified_tasks: unclassified };
+    })
+  );
+
+  server.registerTool(
+    'add_category',
+    {
+      description: 'Add a category to the task category list (no-op if it is already there, ignoring case).',
+      inputSchema: { name: z.string().min(1).max(60) },
+      annotations: write,
+    },
+    safe(async ({ name }) => {
+      const clean = cleanCategory(name);
+      if (!clean) throw new Error('Pass a name.');
+      const list = await categoryList();
+      const existing = list.find((c) => sameCategory(c, clean));
+      if (existing) return { category: existing, added: false, categories: list };
+      const next = [...list, clean];
+      await saveCategoryList(next);
+      return { category: clean, added: true, categories: next };
+    })
+  );
+
+  server.registerTool(
+    'rename_category',
+    {
+      description:
+        'Rename a category everywhere: in the category list and on every task that has it. Renaming to a name that already exists merges the two categories. Also works for a category used on tasks but missing from the list (it gets added under the new name). Returns how many tasks changed.',
+      inputSchema: { from: z.string().min(1), to: z.string().min(1).max(60) },
+      annotations: write,
+    },
+    safe(async ({ from, to }) => {
+      const clean = cleanCategory(to);
+      if (!clean) throw new Error('Pass the new name in `to`.');
+      const list = await categoryList();
+      const target = list.find((c) => sameCategory(c, clean) && !sameCategory(c, from)) ?? clean;
+      const next = [];
+      for (const c of list) {
+        const name = sameCategory(c, from) ? target : c;
+        if (!next.some((x) => sameCategory(x, name))) next.push(name);
+      }
+      if (!next.some((x) => sameCategory(x, target))) next.push(target);
+      await saveCategoryList(next);
+      const tasks_changed = await retagTasks(from, target);
+      return { renamed: from, to: target, merged: target !== clean || list.some((c) => sameCategory(c, clean) && !sameCategory(c, from)), tasks_changed, categories: next };
+    })
+  );
+
+  server.registerTool(
+    'remove_category',
+    {
+      description:
+        "Remove a category from the list. Tasks that had it become unclassified (to move them to another category instead, use rename_category onto that one). Only do this when João asks.",
+      inputSchema: { name: z.string().min(1) },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    safe(async ({ name }) => {
+      const list = await categoryList();
+      const next = list.filter((c) => !sameCategory(c, name));
+      await saveCategoryList(next);
+      const tasks_unclassified = await retagTasks(name, null);
+      return { removed: name, was_in_list: next.length !== list.length, tasks_unclassified, categories: next };
     })
   );
 
@@ -634,6 +764,22 @@ export function registerTools(server, { rest, userId }) {
   );
 
   server.registerTool(
+    'set_daily_buffer',
+    {
+      description:
+        "Set the daily buffer of Plan my week: minutes kept free each work day for unplanned work. The app's auto planner won't fill them (João can still plan into them by hand). 0 = no buffer. Takes effect the next time a plan is generated in the app.",
+      inputSchema: { minutes: z.number().int().min(0).max(600) },
+      annotations: write,
+    },
+    safe(async ({ minutes }) => {
+      const uid = await userId();
+      const rows = await rest('PATCH', `user_settings?user_id=eq.${uid}`, { daily_buffer_minutes: minutes, updated_at: nowIso() });
+      if (!rows?.length) await rest('POST', 'user_settings', { user_id: uid, daily_buffer_minutes: minutes });
+      return { daily_buffer_minutes: minutes };
+    })
+  );
+
+  server.registerTool(
     'get_week_plan',
     {
       description:
@@ -666,11 +812,13 @@ export function registerTools(server, { rest, userId }) {
       );
       for (const m of moved) if (!byId.has(m.id)) byId.set(m.id, m);
       const live = withRemainingHours(withMovedMeetings(plan, moved), byId, lisbonToday());
+      const [settings] = await rest('GET', `user_settings?user_id=eq.${uid}&select=daily_buffer_minutes`);
       return {
         week_start: monday,
         saved: true,
         updated_at: plan.updated_at,
         rules: plan.rules,
+        daily_buffer_minutes: settings?.daily_buffer_minutes ?? null,
         note: 'Hours from today on are what is left of each task (estimate minus time logged), not the hours planned when the plan was saved.',
         days: live.days.map((x) => ({ ...x, items: x.items.map(named) })),
         overflow: live.overflow.map(named),

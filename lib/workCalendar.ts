@@ -12,6 +12,9 @@ export interface WorkSettings {
   /** Lunch break 'HH:MM'; both null = no break. */
   lunchStart: string | null;
   lunchEnd: string | null;
+  /** Minutes kept free each work day for unplanned work. The auto planner
+   * won't fill them; planning by hand still can. 0 = no buffer. */
+  bufferMinutes: number;
 }
 
 export const DEFAULT_WORK_SETTINGS: WorkSettings = {
@@ -21,6 +24,7 @@ export const DEFAULT_WORK_SETTINGS: WorkSettings = {
   dayStart: '09:00',
   lunchStart: '12:30',
   lunchEnd: '13:30',
+  bufferMinutes: 30,
 };
 
 const pad = (n: number) => String(n).padStart(2, '0');

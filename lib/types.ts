@@ -104,4 +104,10 @@ export interface Idea {
   project_id: string | null;
   created_at: string;
   created_by: string | null;
+  /** 'quick_win' or 'long_view'; null = not tagged. */
+  effort: IdeaEffort | null;
+  /** Order to do them in: 1 = first; null = not ranked yet. */
+  priority: number | null;
 }
+
+export type IdeaEffort = 'quick_win' | 'long_view';

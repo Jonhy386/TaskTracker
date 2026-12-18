@@ -1,9 +1,10 @@
 // Optional task category: tap a chip to pick it, tap it again to clear it,
-// or "+ New" to type another one. Wraps onto several lines on a narrow phone.
+// or "+ New" to add one to the category list. Wraps onto several lines on a narrow phone.
 import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { categoryRatio, cleanCategory, describeRatio, listCategories, type AccuracyRow } from '../lib/categories';
+import { showAlert } from '../lib/alert';
+import { addCategory, categoryRatio, describeRatio, listCategories, type AccuracyRow } from '../lib/categories';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 
 export function CategoryPicker({
@@ -32,11 +33,19 @@ export function CategoryPicker({
   const options = value && !base.some((x) => x.toLowerCase() === value.toLowerCase()) ? [...base, value] : base;
   const isOn = (x: string) => !!value && x.toLowerCase() === value.toLowerCase();
 
-  function commitDraft() {
-    const cat = cleanCategory(draft);
+  // "+ New" adds the category to the shared list, then picks it.
+  async function commitDraft() {
+    const text = draft.trim();
     setAdding(false);
     setDraft('');
-    if (cat) onChange(cat);
+    if (!text) return;
+    try {
+      const cat = await addCategory(db, text);
+      if (!given) setLoaded((l) => (l.includes(cat) ? l : [...l, cat]));
+      onChange(cat);
+    } catch (err) {
+      showAlert('Could not add category', err instanceof Error ? err.message : String(err));
+    }
   }
 
   return (
