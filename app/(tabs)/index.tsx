@@ -34,6 +34,7 @@ import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
 import { ShowPersonalToggle } from '../../components/ShowPersonalToggle';
+import { UntaskedTime } from '../../components/UntaskedTime';
 
 // Desktop gets its own layout (one working list + side panel); see
 // components/desktop/TodayDesktop.tsx.
@@ -180,9 +181,9 @@ function TodayMobile() {
     (t.status === 'in_progress' ? 0 : 2) +
     (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
   const q = pickSearch.trim().toLowerCase();
-  // Personal tasks only when shown, or when searched for by name.
+  // Pick a task: work tasks only.
   const pickList = openTasks
-    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)) && (showPersonal || !!q || !isPersonal(t)))
+    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)) && !isPersonal(t))
     .sort((a, b) => pickRank(a) - pickRank(b))
     .slice(0, 8);
 
@@ -277,7 +278,7 @@ function TodayMobile() {
             <Text style={[styles.rowMeta, { marginTop: 8 }]}>Or time a whole project:</Text>
             <View style={styles.pickerChips}>
               {projects
-                .filter((p) => !p.is_closed && (showPersonal || p.kind !== 'personal'))
+                .filter((p) => !p.is_closed && p.kind !== 'personal')
                 .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
                 .map((p) => (
                   <Pressable key={p.id} style={styles.pickerChip} onPress={() => handleStartProject(p.id)}>
@@ -285,11 +286,6 @@ function TodayMobile() {
                     <Text style={styles.pickerChipText}>{p.name}</Text>
                   </Pressable>
                 ))}
-              {projects.some((p) => !p.is_closed && p.kind === 'personal') && (
-                <Pressable style={styles.pickerChip} onPress={() => setShowPersonal((v) => !v)}>
-                  <Text style={[styles.pickerChipText, { color: c.link }]}>{showPersonal ? 'Hide personal' : 'Personal…'}</Text>
-                </Pressable>
-              )}
             </View>
           </View>
         )}
@@ -299,6 +295,8 @@ function TodayMobile() {
             <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
           </View>
         )}
+
+        <UntaskedTime />
 
         {chase.length > 0 && (
           <View style={styles.chaseCard}>

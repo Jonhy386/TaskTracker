@@ -17,7 +17,7 @@ import { useSession } from '../lib/useSession';
 
 // Desktop: these use the whole width; other stack screens (forms, settings)
 // stay in a readable centered column.
-const FULL_WIDTH = new Set(['(tabs)', 'plan-week', 'calendar', 'log-time']);
+const FULL_WIDTH = new Set(['(tabs)', 'plan-week', 'calendar']);
 
 export default function RootLayout() {
   const c = useThemeColors();
@@ -107,7 +107,6 @@ export default function RootLayout() {
           <Stack.Screen name="tasks" options={{ title: 'Tasks' }} />
           <Stack.Screen name="ideas" options={{ title: 'Ideas' }} />
           <Stack.Screen name="calendar" options={{ title: 'Calendar' }} />
-          <Stack.Screen name="log-time" options={{ title: 'Log Time' }} />
           <Stack.Screen name="estimates" options={{ title: 'Estimates vs actual' }} />
           <Stack.Screen name="classify" options={{ title: 'Unclassified tasks' }} />
           <Stack.Screen name="categories" options={{ title: 'Categories' }} />

@@ -176,7 +176,7 @@ function TasksMobile() {
         <View style={styles.projectTimerBanner}>
           <Pressable
             style={styles.projectTimerInfo}
-            onPress={() => router.push("/log-time")}
+            onPress={() => router.push("/")}
           >
             <Text style={styles.projectTimerText}>
               ⏱ {projectById.get(running.project_id)?.name ?? "Project"} —{" "}

@@ -19,7 +19,6 @@ type Route =
   | '/project-plans'
   | '/calendar'
   | '/reports'
-  | '/log-time'
   | '/needs-review'
   | '/estimates'
   | '/classify'
@@ -40,7 +39,6 @@ const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
   { label: 'Time Report', icon: '📊', route: '/reports' },
-  { label: 'Log Time', icon: '⏱️', route: '/log-time' },
   { label: 'Needs Review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
