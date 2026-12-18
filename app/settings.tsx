@@ -594,6 +594,7 @@ export default function SettingsScreen() {
               </View>
             ) : (
               <View key={p.id} style={styles.projectRow}>
+                <View style={styles.projectHeader}>
                 <View style={[styles.colorDot, { backgroundColor: p.color }]} />
                 <View style={styles.projectNameBox}>
                   <Text
@@ -611,8 +612,9 @@ export default function SettingsScreen() {
                     </Text>
                   )}
                 </View>
+                </View>
                 {!p.is_closed && (
-                  <>
+                  <View style={styles.projectActions}>
                     <Pressable
                       onPress={() => toggleKind(p)}
                       hitSlop={8}
@@ -663,7 +665,7 @@ export default function SettingsScreen() {
                     >
                       <Text style={styles.closeText}>Close</Text>
                     </Pressable>
-                  </>
+                  </View>
                 )}
               </View>
             ),
@@ -733,20 +735,20 @@ function createStyles(c: ThemeColors) {
     },
     saveButtonText: { color: c.accentText, fontWeight: "600" },
     projectRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
+      gap: 8,
       paddingVertical: 10,
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: c.border,
     },
+    projectHeader: { flexDirection: "row", alignItems: "center", gap: 10 },
+    projectActions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingLeft: 20 },
     colorDot: { width: 10, height: 10, borderRadius: 5 },
     projectNameBox: { flex: 1 },
     projectNameText: { fontSize: 15, color: c.text },
     aliasesText: { fontSize: 12, color: c.textMuted, marginTop: 2 },
     aliasesInput: { marginTop: 8 },
     projectClosed: { color: c.textMuted },
-    editText: { color: c.link, fontSize: 13, marginRight: 16 },
+    editText: { color: c.link, fontSize: 13, marginLeft: 6, marginRight: 10 },
     closeText: { color: c.danger, fontSize: 13 },
     editingBox: {
       paddingVertical: 12,
