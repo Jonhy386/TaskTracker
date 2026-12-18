@@ -47,7 +47,7 @@ export async function createProject(
 export async function updateProject(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority' | 'aliases' | 'needs_minutes'>>
+  fields: Partial<Pick<Project, 'name' | 'color' | 'kind' | 'priority' | 'aliases' | 'needs_minutes' | 'managed' | 'next_action_task_id'>>
 ): Promise<void> {
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;
@@ -188,7 +188,7 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id'>>
 ): Promise<void> {
   if (fields.due_date) {
     // Personal projects don't take due dates (see dueDateAllowed).
@@ -196,6 +196,11 @@ export async function updateTask(
     const merged = { ...current, ...fields } as Task;
     const kind = (await db.getFirstAsync<{ kind: string }>('SELECT kind FROM projects WHERE id = ?', merged.project_id))?.kind;
     if (current && !dueDateAllowed(merged, kind)) fields = { ...fields, due_date: null };
+  }
+  if (fields.project_id && fields.phase_id === undefined) {
+    // A phase belongs to one project: moving the task drops the link.
+    const current = await getTask(db, id);
+    if (current && current.project_id !== fields.project_id && current.phase_id) fields = { ...fields, phase_id: null };
   }
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;

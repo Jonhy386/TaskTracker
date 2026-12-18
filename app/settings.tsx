@@ -224,6 +224,11 @@ export default function SettingsScreen() {
     reload();
   }
 
+  async function toggleManaged(project: Project) {
+    await updateProject(db, project.id, { managed: project.managed ? 0 : 1 });
+    reload();
+  }
+
   async function toggleKind(project: Project) {
     await updateProject(db, project.id, {
       kind: project.kind === "work" ? "personal" : "work",
@@ -613,7 +618,9 @@ export default function SettingsScreen() {
           <Text style={styles.helperText}>
             The only place new projects are created. Tap Work/Personal to
             switch: only work projects count toward your weekly capacity. Tap
-            High/Med/Low to set a work project's priority for planning.
+            High/Med/Low to set a work project's priority for planning. Tap
+            Managing when you're the project manager and there's a project to
+            manage: it gets a next action and a macro plan (More, Project plans).
           </Text>
 
           {projects.map((p) =>
@@ -720,6 +727,17 @@ export default function SettingsScreen() {
                         {p.needs_minutes ? "📝 Minutes" : "No minutes"}
                       </Text>
                     </Pressable>
+                    {p.kind === "work" && (
+                      <Pressable
+                        onPress={() => toggleManaged(p)}
+                        hitSlop={8}
+                        style={[styles.kindBadge, !!p.managed && styles.kindBadgeWork]}
+                      >
+                        <Text style={[styles.kindText, !!p.managed && styles.kindTextWork]}>
+                          {p.managed ? "🧭 Managing" : "Not managing"}
+                        </Text>
+                      </Pressable>
+                    )}
                     <Pressable onPress={() => startEditing(p)} hitSlop={8}>
                       <Text style={styles.editText}>Edit</Text>
                     </Pressable>

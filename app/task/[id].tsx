@@ -48,6 +48,7 @@ import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
 import { CategoryPicker, EstimateHint } from '../../components/CategoryPicker';
+import { TaskProjectPlan } from '../../components/TaskProjectPlan';
 import { effectiveCategory } from '../../lib/categories';
 import { dueDateAllowed } from '../../lib/meetings';
 import { minutesHours, syncMeetingLinks, wantsMinutes } from '../../lib/meetingLinks';
@@ -551,6 +552,7 @@ export function TaskDetail({
           {(isMeeting(task) || !!task.link_kind) && (
             <Text style={styles.metaText}>Category: {effectiveCategory(task)}</Text>
           )}
+          <TaskProjectPlan task={task} project={project} onChanged={refresh} />
 
           {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && !isRepeatingTask(task) && (() => {
             const thisWeek = toDateKey(startOfWeek(new Date()));

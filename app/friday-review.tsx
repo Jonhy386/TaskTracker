@@ -1,12 +1,14 @@
-// Friday review: 1) decide on stale tasks, 2) checkpoint of the week's
-// objectives (achieved or not, and why) with the frozen plan vs what was done,
-// 3) objectives for the next two weeks, 4) the email text to copy.
+// Friday review: 1) decide on stale tasks, 2) projects you manage: missing next
+// actions and phases at risk, 3) checkpoint of the week's objectives (achieved
+// or not, and why) with the frozen plan vs what was done, 4) objectives for the
+// next two weeks, 5) the email text to copy.
 // Same data as the connector's list_objectives / get_plan_vs_done /
 // list_stale_tasks / get_plan_email.
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { RiskBadge } from '../components/RiskBadge';
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, formatHours } from '../lib/format';
 import {
@@ -30,12 +32,23 @@ import {
   type WeeklyObjective,
 } from '../lib/fridayReview';
 import { isMeeting } from '../lib/meetings';
-import { listProjects, listTasks, updateTask } from '../lib/queries';
+import {
+  NEXT_ACTION_PROBLEM_TEXT,
+  isManaged,
+  loadPhases,
+  nextActionCandidates,
+  nextActionProblem,
+  phaseStatuses,
+  riskText,
+  type ProjectPhase,
+} from '../lib/projectPlan';
+import { listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
 import { useSession } from '../lib/useSession';
-import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
+import { fromDateKey, startOfWeek, toDateKey, type WorkSettings } from '../lib/workCalendar';
+import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 
@@ -64,6 +77,9 @@ export default function FridayReviewScreen() {
   const [editing, setEditing] = useState<string | null>(null); // objective id or 'new:<week>'
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
+  const [phases, setPhases] = useState<ProjectPhase[]>([]);
+  const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
+  const [pickingNext, setPickingNext] = useState<string | null>(null);
 
   const weekEndIso = fromDateKey(addDaysKey(week, 7)).toISOString();
 
@@ -74,12 +90,16 @@ export default function FridayReviewScreen() {
     setProjects(projectRows);
     const start = fromDateKey(week).toISOString();
     const end = fromDateKey(addDaysKey(week, 7)).toISOString();
-    const [objs, staleRes, base, secs] = await Promise.all([
+    const [objs, staleRes, base, secs, phaseRows, ws] = await Promise.all([
       loadObjectives(userId, week, addDaysKey(week, 14)),
       listStaleTasks(db, userId, { tasks: taskRows, projects: projectRows }),
       loadBaseline(userId, week),
       loggedSecondsByTask(db, start, end),
+      loadPhases(userId),
+      loadWorkSettings(userId),
     ]);
+    setPhases(phaseRows);
+    setSettings(ws);
     setObjectives(objs);
     setReasons(Object.fromEntries(objs.map((o) => [o.id, o.reason ?? ''])));
     setStale(staleRes.stale);
@@ -107,7 +127,11 @@ export default function FridayReviewScreen() {
     [baseline, tasksById, projectsById, completions, logged, weekEndIso]
   );
 
-  const emailText = useMemo(() => planEmailText(week, objectives, projectName), [week, objectives, projectsById]); // eslint-disable-line react-hooks/exhaustive-deps
+  const phasesById = useMemo(() => new Map(phases.map((p) => [p.id, p])), [phases]);
+  const phaseName = (id: string | null | undefined) => (id ? phasesById.get(id)?.name ?? null : null);
+  const emailText = useMemo(() => planEmailText(week, objectives, projectName, phaseName), [week, objectives, projectsById, phasesById]); // eslint-disable-line react-hooks/exhaustive-deps
+  const managed = useMemo(() => projects.filter((p) => p.kind === 'work' && isManaged(p)), [projects]);
+  const statuses = useMemo(() => phaseStatuses({ phases, tasks, projects, settings }), [phases, tasks, projects, settings]);
 
   async function run(fn: () => Promise<unknown>) {
     try {
@@ -153,7 +177,7 @@ export default function FridayReviewScreen() {
       showAlert('Already there', `"${o.title}" is already in the week of ${shortDate(target)}.`);
       return;
     }
-    run(() => createObjective(userId!, { week_start: target, title: o.title, project_id: o.project_id, task_ids: o.task_ids.filter((id) => { const t = tasksById.get(id); return t && isOpen(t); }) }));
+    run(() => createObjective(userId!, { week_start: target, title: o.title, project_id: o.project_id, phase_id: o.phase_id ?? null, task_ids: o.task_ids.filter((id) => { const t = tasksById.get(id); return t && isOpen(t); }) }));
   }
 
   function confirmDelete(o: WeeklyObjective) {
@@ -189,6 +213,7 @@ export default function FridayReviewScreen() {
           objective={o}
           projects={projects}
           tasks={tasks}
+          phases={phases}
           styles={styles}
           c={c}
           onCancel={() => setEditing(null)}
@@ -209,7 +234,7 @@ export default function FridayReviewScreen() {
           <View style={styles.metaRow}>
             {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
             <Text style={styles.meta}>
-              {[p?.name, prog.total ? `${prog.done} of ${prog.total} linked task${prog.total === 1 ? '' : 's'} done` : 'no linked tasks'].filter(Boolean).join(' · ')}
+              {[p?.name, phaseName(o.phase_id) ? `phase: ${phaseName(o.phase_id)}` : null, prog.total ? `${prog.done} of ${prog.total} linked task${prog.total === 1 ? '' : 's'} done` : 'no linked tasks'].filter(Boolean).join(' · ')}
             </Text>
           </View>
         </Pressable>
@@ -256,12 +281,13 @@ export default function FridayReviewScreen() {
           <ObjectiveEditor
             projects={projects}
             tasks={tasks}
+            phases={phases}
             styles={styles}
             c={c}
             onCancel={() => setEditing(null)}
             onSave={(fields) => {
               setEditing(null);
-              if (fields.title?.trim()) run(() => createObjective(userId!, { week_start: w, title: fields.title!, project_id: fields.project_id, task_ids: fields.task_ids }));
+              if (fields.title?.trim()) run(() => createObjective(userId!, { week_start: w, title: fields.title!, project_id: fields.project_id, phase_id: fields.phase_id, task_ids: fields.task_ids }));
             }}
           />
         ) : (
@@ -368,8 +394,95 @@ export default function FridayReviewScreen() {
         })
       )}
 
-      {/* 2. Checkpoint */}
-      <Text style={styles.step}>2 · Checkpoint: week of {shortDate(week)}</Text>
+      {/* 2. Projects you manage */}
+      <Text style={styles.step}>2 · Projects you manage</Text>
+      {managed.length === 0 ? (
+        <Pressable hitSlop={6} onPress={() => router.push('/project-plans')}>
+          <Text style={styles.helper}>
+            None yet. When you're the project manager for a client, turn it on in <Text style={styles.link}>Project plans →</Text>
+          </Text>
+        </Pressable>
+      ) : (
+        <>
+          <Text style={styles.helper}>Each one needs a next action. Phases whose date is at risk are shown here too.</Text>
+          {managed.map((p) => {
+            const problem = nextActionProblem(p, tasksById);
+            const next = p.next_action_task_id ? tasksById.get(p.next_action_task_id) : undefined;
+            const risky = phases
+              .filter((ph) => ph.project_id === p.id)
+              .map((ph) => statuses.get(ph.id)!)
+              .filter((st) => st && (st.level === 'at_risk' || st.level === 'tight' || st.level === 'overdue'));
+            const picking = pickingNext === p.id;
+            const candidates = nextActionCandidates(p, tasks).filter((t) => t.id !== p.next_action_task_id);
+            return (
+              <View key={p.id} style={styles.staleRow}>
+                <View style={styles.metaRow}>
+                  <View style={[styles.dot, { backgroundColor: p.color }]} />
+                  <Text style={styles.objTitle}>{p.name}</Text>
+                </View>
+                {problem ? (
+                  <Text style={[styles.meta, { color: c.danger, marginTop: 4, fontSize: 13 }]}>
+                    ⚠ {p.name} {NEXT_ACTION_PROBLEM_TEXT[problem]}
+                    {problem !== 'missing' && next ? ` ("${next.title}")` : ''}.
+                  </Text>
+                ) : (
+                  <Text style={[styles.meta, { marginTop: 4, fontSize: 13 }]}>✓ Next: {next?.title}</Text>
+                )}
+                {problem &&
+                  (picking ? (
+                    <View style={{ marginTop: 4 }}>
+                      {candidates.map((t) => (
+                        <Pressable
+                          key={t.id}
+                          style={styles.linkedRow}
+                          onPress={() => {
+                            setPickingNext(null);
+                            run(() => updateProject(db, p.id, { next_action_task_id: t.id }));
+                          }}
+                        >
+                          <Text style={styles.compareTitle} numberOfLines={1}>
+                            → {t.title}
+                            {t.waiting_on ? ` · waiting on ${t.waiting_on}` : ''}
+                          </Text>
+                        </Pressable>
+                      ))}
+                      {candidates.length === 0 && <Text style={styles.meta}>No other open tasks.</Text>}
+                    </View>
+                  ) : null)}
+                {problem && (
+                  <View style={styles.chips}>
+                    {!picking && (
+                      <Pressable style={styles.chip} onPress={() => setPickingNext(p.id)}>
+                        <Text style={styles.chipText}>Pick a task</Text>
+                      </Pressable>
+                    )}
+                    <Pressable
+                      style={styles.chip}
+                      onPress={() => router.push({ pathname: '/new-task', params: { prefillProjectId: p.id, nextAction: '1' } })}
+                    >
+                      <Text style={styles.chipText}>+ New task (e.g. chase the client)</Text>
+                    </Pressable>
+                  </View>
+                )}
+                {risky.map((st) => (
+                  <View key={st.phase.id} style={[styles.metaRow, { marginTop: 6 }]}>
+                    <RiskBadge level={st.level} styles={styles} />
+                    <Text style={[styles.meta, { flex: 1 }]}>
+                      {st.phase.name}: {riskText(st)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            );
+          })}
+          <Pressable hitSlop={6} onPress={() => router.push('/project-plans')} style={{ marginTop: 8 }}>
+            <Text style={styles.link}>🧭 Project plans →</Text>
+          </Pressable>
+        </>
+      )}
+
+      {/* 3. Checkpoint */}
+      <Text style={styles.step}>3 · Checkpoint: week of {shortDate(week)}</Text>
       <Text style={styles.helper}>Mark each objective achieved or not, and say why when it wasn't.</Text>
       {renderWeekObjectives(week, true)}
 
@@ -394,8 +507,8 @@ export default function FridayReviewScreen() {
           <Text style={styles.empty}>No plan was saved for this week, so there's nothing to compare.</Text>
         ))}
 
-      {/* 3. Next two weeks */}
-      <Text style={styles.step}>3 · Objectives for the next two weeks</Text>
+      {/* 4. Next two weeks */}
+      <Text style={styles.step}>4 · Objectives for the next two weeks</Text>
       {[next1, next2].map((w) => (
         <View key={w} style={{ marginBottom: 12 }}>
           <View style={styles.weekHeader}>
@@ -408,8 +521,8 @@ export default function FridayReviewScreen() {
         </View>
       ))}
 
-      {/* 4. Email */}
-      <Text style={styles.step}>4 · Email text</Text>
+      {/* 5. Email */}
+      <Text style={styles.step}>5 · Email text</Text>
       <Text style={styles.helper}>Copy it into your email to your boss. The app doesn't send it.</Text>
       <View style={styles.emailBox}>
         <Text selectable style={styles.emailText}>
@@ -431,9 +544,10 @@ function ObjectiveEditor(props: {
   objective?: WeeklyObjective;
   projects: Project[];
   tasks: Task[];
+  phases: ProjectPhase[];
   styles: Styles;
   c: ThemeColors;
-  onSave: (fields: { title?: string; project_id: string | null; task_ids: string[] }) => void;
+  onSave: (fields: { title?: string; project_id: string | null; phase_id: string | null; task_ids: string[] }) => void;
   onCancel: () => void;
   onDelete?: () => void;
 }) {
@@ -441,6 +555,10 @@ function ObjectiveEditor(props: {
   const [title, setTitle] = useState(objective?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(objective?.project_id ?? null);
   const [taskIds, setTaskIds] = useState<string[]>(objective?.task_ids ?? []);
+  const [phaseId, setPhaseId] = useState<string | null>(objective?.phase_id ?? null);
+  const project = projects.find((p) => p.id === projectId);
+  const projectPhases = isManaged(project) ? props.phases.filter((ph) => ph.project_id === projectId && (!ph.done || ph.id === phaseId)) : [];
+  const validPhase = projectPhases.some((ph) => ph.id === phaseId) ? phaseId : null;
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState('');
 
@@ -474,6 +592,21 @@ function ObjectiveEditor(props: {
           </Pressable>
         ))}
       </View>
+      {projectPhases.length > 0 && (
+        <>
+          <Text style={styles.fieldLabel}>Phase it advances (optional)</Text>
+          <View style={styles.chips}>
+            <Pressable style={[styles.chip, !validPhase && styles.chipOn]} onPress={() => setPhaseId(null)}>
+              <Text style={[styles.chipText, !validPhase && styles.chipOnText]}>None</Text>
+            </Pressable>
+            {projectPhases.map((ph) => (
+              <Pressable key={ph.id} style={[styles.chip, validPhase === ph.id && styles.chipOn]} onPress={() => setPhaseId(ph.id)}>
+                <Text style={[styles.chipText, validPhase === ph.id && styles.chipOnText]}>{ph.name}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      )}
       <Text style={styles.fieldLabel}>Linked tasks</Text>
       {taskIds.length === 0 && <Text style={styles.meta}>None.</Text>}
       {taskIds.map((id) => (
@@ -517,7 +650,7 @@ function ObjectiveEditor(props: {
         <Pressable
           style={styles.primaryBtnSmall}
           disabled={!title.trim()}
-          onPress={() => props.onSave({ title: title.trim(), project_id: projectId, task_ids: taskIds })}
+          onPress={() => props.onSave({ title: title.trim(), project_id: projectId, phase_id: validPhase, task_ids: taskIds })}
         >
           <Text style={styles.primaryText}>Save</Text>
         </Pressable>
@@ -581,5 +714,7 @@ function createStyles(c: ThemeColors) {
     primaryBtn: { backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 12 },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
+    badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
+    badgeText: { fontSize: 11, fontWeight: '600', color: c.text },
   });
 }

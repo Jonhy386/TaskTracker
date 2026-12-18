@@ -9,9 +9,10 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/friday-review' | '/tasks' | '/ideas' | '/calendar' | '/log-time' | '/needs-review' | '/estimates' | '/classify' | '/categories' | '/settings';
+  route: '/friday-review' | '/project-plans' | '/tasks' | '/ideas' | '/calendar' | '/log-time' | '/needs-review' | '/estimates' | '/classify' | '/categories' | '/settings';
 }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
+  { label: 'Project plans', icon: '🧭', route: '/project-plans' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
