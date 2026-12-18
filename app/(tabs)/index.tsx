@@ -29,7 +29,7 @@ import { withRemainingHours } from '../../lib/planner';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { effectiveDue, formatDayShort, movedFrom, occursOn } from '../../lib/meetings';
+import { effectiveDue, formatDayShort, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
@@ -115,9 +115,12 @@ function TodayMobile() {
         effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === todayKey
     );
     setPlannedHours(hours);
-    setDoneCount(planned.filter(isFinished).length);
+    // Done = finished task, or every occurrence of a repeating task planned today ticked done.
+    const doneToday = (t: Task) =>
+      isFinished(t) || items.filter((i) => i.task_id === t.id).every((i) => occurrenceDone(t, i.occurrence));
+    setDoneCount(planned.filter(doneToday).length);
     // Blocked on someone else: not "up next"; once its date comes, it's to chase.
-    setUpNext([...planned.filter((t) => !isFinished(t)), ...due].filter((t) => !t.waiting_on));
+    setUpNext([...planned.filter((t) => !doneToday(t)), ...due].filter((t) => !t.waiting_on));
     setChase(
       allTasks
         .filter((t) => !isFinished(t) && !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)

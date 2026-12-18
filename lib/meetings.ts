@@ -169,6 +169,16 @@ export function doneDates(task: Pick<Task, 'done_dates'>): Set<string> {
   return new Set((task.done_dates ?? '').split(',').filter(Boolean));
 }
 
+/** Plan item of a repeating task whose occurrence was ticked done. */
+export function occurrenceDone(task: Pick<Task, 'done_dates'> | undefined, occurrence?: string): boolean {
+  return !!task && !!occurrence && doneDates(task).has(occurrence);
+}
+
+/** Latest occurrence ticked done, on or before `today` ('YYYY-MM-DD'). */
+export function lastDoneOccurrence(task: Pick<Task, 'done_dates'>, today: string): string | null {
+  return [...doneDates(task)].filter((d) => d <= today).sort().pop() ?? null;
+}
+
 /** Is there an open occurrence of this repeating task due on `date`? */
 export function repeatingTaskDueOn(task: Task, date: string): boolean {
   if (!isRepeatingTask(task) || !task.due_date) return false;
@@ -182,6 +192,14 @@ export function formatLead(task: Pick<Task, 'lead_days'>): string {
   return `from ${task.lead_days} day${task.lead_days > 1 ? 's' : ''} before`;
 }
 
+/** Every day of the Mon–Sun week holding `date` is skipped (no work that week). */
+function wholeWeekOff(date: string, skip: (date: string) => boolean): boolean {
+  const [y, m, d] = date.split('-').map(Number);
+  const monday = d - ((new Date(y, m - 1, d).getDay() + 6) % 7);
+  for (let i = 0; i < 7; i++) if (!skip(toKey(new Date(y, m - 1, monday + i)))) return false;
+  return true;
+}
+
 /**
  * First occurrence of a repeating task that isn't done yet (its real due date).
  * `skip` leaves out days with no work (holidays / days off), like the planner does.
@@ -193,8 +211,9 @@ export function nextOpenOccurrence(task: Task, skip?: (date: string) => boolean)
   const [y, m, d] = (earliest ?? task.due_date).split('-').map(Number);
   for (let i = 0; i < 400; i++) {
     const key = toKey(new Date(y, m - 1, d + i));
-    // A week moved on purpose counts even on a day off.
-    if (repeatingTaskDueOn(task, key) && (!skip?.(key) || movedFrom(task, key))) return key;
+    // A week moved on purpose counts even on a day off. So does an occurrence
+    // on a day off when that week still has a work day (it's done that week).
+    if (repeatingTaskDueOn(task, key) && (!skip?.(key) || movedFrom(task, key) || !wholeWeekOff(key, skip))) return key;
   }
   return null;
 }

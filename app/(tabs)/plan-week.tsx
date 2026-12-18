@@ -25,7 +25,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { fromDateKey, startOfWeek, toDateKey } from '../../lib/workCalendar';
-import { formatDayShort, formatMeetingTime, isMeeting, isRepeatingTask, movedFrom, occurrenceKey } from '../../lib/meetings';
+import { formatDayShort, formatMeetingTime, isMeeting, isRepeatingTask, movedFrom, occurrenceDone, occurrenceKey } from '../../lib/meetings';
 import { loadWorkSettings } from '../../lib/workSettings';
 import { getAutoZoom, useIsDesktop } from '../../lib/useDesktop';
 import {
@@ -355,7 +355,8 @@ export default function PlanWeekScreen() {
   function renderItem(item: PlanItem, key: string, late = false, day?: PlanDay, from = day?.date ?? 'overflow') {
     const task = taskMap.get(item.task_id);
     const project = task ? projectMap.get(task.project_id) : undefined;
-    const finished = task?.status === 'done' || task?.status === 'cancelled';
+    // A repeating task's occurrence ticked done counts as finished here.
+    const finished = task?.status === 'done' || task?.status === 'cancelled' || occurrenceDone(task, item.occurrence);
     const draggable = !item.meeting && !finished && (!day || day.reason !== 'Past');
     const isDragged = drag?.taskId === item.task_id;
     // Works for saved plans too (not only fresh drafts).
@@ -387,7 +388,11 @@ export default function PlanWeekScreen() {
             {task?.due_date && !task.repeat_days ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
             {item.moved ? ' · ✋ moved' : ''}
             {task && day && movedFrom(task, day.date) ? ` · moved from ${formatDayShort(movedFrom(task, day.date)!)}` : ''}
-            {isLate ? ' · ⚠ after due date' : ''}
+            {finished && item.occurrence && task?.status !== 'cancelled' ? ` · ✓ done for ${formatDayShort(item.occurrence)}` : ''}
+            {isLate && !finished && !item.offDay ? ' · ⚠ after due date' : ''}
+            {item.offDay && !finished && item.occurrence
+              ? ` · ⚠ ${formatDayShort(item.occurrence)} is off: drag it to the day you'll do it`
+              : ''}
             {item.meeting && !item.excluded && day && day.capacity === 0 && day.reason !== 'Past'
               ? ` · ⚠ ${day.reason}`
               : ''}
