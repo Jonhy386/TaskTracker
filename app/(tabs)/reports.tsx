@@ -3,10 +3,11 @@ import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { FlatList, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDateDMY, formatDuration, formatTimeOnly } from '../../lib/format';
 import { showAlert } from '../../lib/alert';
 import { computeGaps, type Gap } from '../../lib/gaps';
+import { buildDayTimeline, type TimelineItem } from '../../lib/dayTimeline';
 import { formatMin } from '../../lib/timeline';
 import { useSession } from '../../lib/useSession';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
@@ -15,6 +16,8 @@ import { fromDateKey } from '../../lib/workCalendar';
 import {
   getTaskTimeForDay,
   getDayProjectTotals,
+  deleteNotWorking,
+  getTaskTitles,
   listNotWorkingOverlapping,
   listProjects,
   listSessionsOverlapping,
@@ -25,6 +28,8 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project } from '../../lib/types';
 
 type Mode = 'day' | 'week';
+// Day view: the day in time order (with gaps), or totals per task.
+type DayView = 'timeline' | 'totals';
 
 function toDateString(date: Date): string {
   const year = date.getFullYear();
@@ -66,6 +71,9 @@ export default function ReportsScreen() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [weekTotals, setWeekTotals] = useState<Record<string, number>>({});
   const [gaps, setGaps] = useState<Gap[]>([]);
+  const [dayView, setDayView] = useState<DayView>('timeline');
+  const [timeline, setTimeline] = useState<TimelineItem[]>([]);
+  const [taskTitles, setTaskTitles] = useState<Map<string, string>>(new Map());
   // Company time system: registered days, and the days still to register.
   const [registered, setRegistered] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<string[]>([]);
@@ -96,6 +104,8 @@ export default function ReportsScreen() {
         listNotWorkingOverlapping(db, from.toISOString(), to.toISOString()),
       ]);
       setGaps(computeGaps(settings, dayString, sessions, notWorking));
+      setTimeline(buildDayTimeline(settings, dayString, sessions, notWorking));
+      setTaskTitles(await getTaskTitles(db, sessions.map((s) => s.task_id).filter((id): id is string => !!id)));
     } else {
       const [rows, projectRows] = await Promise.all([
         getDayProjectTotals(db, toDateString(weekStart), toDateString(addDays(weekStart, 6))),
@@ -177,6 +187,97 @@ export default function ReportsScreen() {
     ]);
   }
 
+  function handleNotWorking(item: Extract<TimelineItem, { kind: 'notWorking' }>) {
+    showAlert(`Not working ${hhmm(item.start)}–${hhmm(item.end)}`, undefined, [
+      {
+        text: 'Make it untracked again',
+        onPress: async () => {
+          await deleteNotWorking(db, item.id);
+          reload();
+        },
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
+
+  const secondsBetween = (a: Date, b: Date) => Math.round((b.getTime() - a.getTime()) / 1000);
+
+  function renderTimelineItem(item: TimelineItem) {
+    const key = `${item.kind}-${item.start.toISOString()}-${item.kind === 'entry' ? item.session.id : ''}`;
+    const times = (
+      <View style={styles.tlTimes}>
+        <Text style={[styles.tlStart, item.kind !== 'entry' && styles.tlMuted]}>{hhmm(item.start)}</Text>
+        <Text style={styles.tlEnd}>{item.kind === 'entry' && item.running ? 'now' : hhmm(item.end)}</Text>
+      </View>
+    );
+    // Minutes only: '15m', '1h 25m'.
+    const mins = Math.round(secondsBetween(item.start, item.end) / 60);
+    const duration = mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`;
+    if (item.kind === 'entry') {
+      const s = item.session;
+      const project = projectById.get(s.project_id);
+      const personal = project?.kind === 'personal';
+      const title = (s.task_id && taskTitles.get(s.task_id)) || (s.task_id ? 'Deleted task' : 'No task');
+      return (
+        <Pressable
+          key={key}
+          style={[styles.tlRow, personal && styles.tlPersonal]}
+          disabled={item.running}
+          onPress={() => router.push({ pathname: '/edit-session', params: { sessionId: s.id } })}
+        >
+          {times}
+          <View style={[styles.tlBar, { backgroundColor: project?.color ?? '#999' }]} />
+          <View style={styles.taskInfo}>
+            <Text style={[styles.taskTitle, !s.task_id && styles.uncategorizedTitle]} numberOfLines={2}>
+              {title}
+            </Text>
+            <Text style={styles.taskMeta} numberOfLines={1}>
+              {project?.name ?? 'Unknown project'}
+              {personal ? ' · personal' : ''}
+              {item.running ? ' · running' : ''}
+            </Text>
+          </View>
+          <Text style={styles.durationText}>{duration}</Text>
+        </Pressable>
+      );
+    }
+    if (item.kind === 'gap') {
+      return (
+        <Pressable key={key} style={[styles.tlRow, styles.gapRow]} onPress={() => handleGap(item.gap)}>
+          {times}
+          <View style={[styles.tlBar, styles.tlGapBar]} />
+          <View style={styles.taskInfo}>
+            <Text style={styles.gapTitle}>{item.gap.wholeDay ? 'Untracked day off' : 'Untracked'}</Text>
+            <Text style={styles.tlHint}>Tap to log what you did</Text>
+          </View>
+          <Text style={styles.gapDuration}>{duration}</Text>
+        </Pressable>
+      );
+    }
+    if (item.kind === 'notWorking') {
+      return (
+        <Pressable key={key} style={[styles.tlRow, styles.tlQuiet]} onPress={() => handleNotWorking(item)}>
+          {times}
+          <View style={[styles.tlBar, styles.tlQuietBar]} />
+          <View style={styles.taskInfo}>
+            <Text style={styles.tlQuietTitle}>Not working</Text>
+          </View>
+          <Text style={styles.gapDuration}>{duration}</Text>
+        </Pressable>
+      );
+    }
+    return (
+      <View key={key} style={[styles.tlRow, styles.tlQuiet]}>
+        {times}
+        <View style={[styles.tlBar, styles.tlQuietBar]} />
+        <View style={styles.taskInfo}>
+          <Text style={styles.tlQuietTitle}>Lunch</Text>
+        </View>
+        <Text style={styles.gapDuration}>{duration}</Text>
+      </View>
+    );
+  }
+
   // Tap a row: open its entry for this day (or pick one if there are several).
   async function openEntries(item: TaskTimeForDay) {
     const from = new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate());
@@ -200,6 +301,7 @@ export default function ReportsScreen() {
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const totalSeconds = tasks.reduce((sum, t) => sum + t.total_seconds, 0);
+  const gapSeconds = gaps.reduce((sum, g) => sum + secondsBetween(g.start, g.end), 0);
   const weekTotalSeconds = Object.values(weekTotals).reduce((sum, s) => sum + s, 0);
   const maxWeekSeconds = Math.max(1, ...Object.values(weekTotals));
 
@@ -274,6 +376,7 @@ export default function ReportsScreen() {
 
           <Text style={styles.totalText}>
             Work total: {tasks.length === 0 ? '0s' : formatDuration(totalSeconds)}
+            {gapSeconds > 0 ? ` · untracked ${formatDuration(gapSeconds)}` : ''}
           </Text>
 
           {(totalSeconds > 0 || registered.has(dayString)) && (
@@ -287,6 +390,29 @@ export default function ReportsScreen() {
             </Pressable>
           )}
 
+          <View style={styles.viewToggleRow}>
+            {(['timeline', 'totals'] as const).map((v) => (
+              <Pressable
+                key={v}
+                style={[styles.viewButton, dayView === v && styles.viewButtonActive]}
+                onPress={() => setDayView(v)}
+              >
+                <Text style={[styles.viewButtonText, dayView === v && styles.viewButtonTextActive]}>
+                  {v === 'timeline' ? 'Timeline' : 'By task'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {dayView === 'timeline' ? (
+            <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
+              {timeline.length === 0 ? (
+                <Text style={styles.emptyText}>No time tracked on this day.</Text>
+              ) : (
+                timeline.map(renderTimelineItem)
+              )}
+            </ScrollView>
+          ) : (
           <FlatList
             style={styles.list}
             contentContainerStyle={styles.listContent}
@@ -334,6 +460,7 @@ export default function ReportsScreen() {
               );
             }}
           />
+          )}
         </>
       ) : (
         <>
@@ -463,6 +590,39 @@ function createStyles(c: ThemeColors) {
     gapDot: { backgroundColor: c.textMuted },
     gapTitle: { fontSize: 15, color: c.textMuted },
     gapDuration: { fontSize: 14, color: c.textMuted },
+    viewToggleRow: {
+      flexDirection: 'row',
+      alignSelf: 'center',
+      marginTop: 8,
+      padding: 2,
+      borderRadius: 8,
+      backgroundColor: c.surfaceAlt,
+    },
+    viewButton: { paddingHorizontal: 14, paddingVertical: 5, borderRadius: 6 },
+    viewButtonActive: { backgroundColor: c.surface },
+    viewButtonText: { fontSize: 13, color: c.textSecondary },
+    viewButtonTextActive: { color: c.text, fontWeight: '600' },
+    tlRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingVertical: 10,
+      paddingHorizontal: 10,
+      borderRadius: 10,
+      backgroundColor: c.surface,
+      marginBottom: 6,
+      gap: 10,
+    },
+    tlTimes: { width: 42, alignItems: 'flex-start' },
+    tlStart: { fontSize: 14, fontWeight: '600', color: c.text, fontVariant: ['tabular-nums'] },
+    tlEnd: { fontSize: 12, color: c.textMuted, marginTop: 2, fontVariant: ['tabular-nums'] },
+    tlMuted: { color: c.textMuted, fontWeight: '400' },
+    tlBar: { width: 4, alignSelf: 'stretch', borderRadius: 2 },
+    tlGapBar: { backgroundColor: c.border },
+    tlQuietBar: { backgroundColor: c.surfaceAlt },
+    tlHint: { fontSize: 12, color: c.link, marginTop: 2 },
+    tlPersonal: { opacity: 0.6 },
+    tlQuiet: { backgroundColor: 'transparent', paddingVertical: 6 },
+    tlQuietTitle: { fontSize: 14, color: c.textMuted },
     weekChart: {
       flexDirection: 'row',
       justifyContent: 'space-between',
