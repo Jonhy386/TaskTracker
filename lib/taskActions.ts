@@ -12,11 +12,12 @@ export const skipNonWork = (d: string) => !isWorkDay(getCachedWorkSettings(), fr
 export const dueOf = (t: Task) => effectiveDue(t, skipNonWork);
 
 /** Done: closes this occurrence of a repeating task, or the whole task. */
-export async function completeTask(db: SQLiteDatabase, task: Task) {
+export async function completeTask(db: SQLiteDatabase, task: Task, occurrence?: string) {
   // Its timer is running: stop it (the paused task before it resumes).
   const running = await getRunningSession(db);
   if (running?.task_id === task.id) await stopTimer(db, running.id);
-  const next = isRepeatingTask(task) ? nextOpenOccurrence(task, skipNonWork) : null;
+  // A planned row knows its own occurrence; otherwise the next open one.
+  const next = isRepeatingTask(task) ? occurrence ?? nextOpenOccurrence(task, skipNonWork) : null;
   if (next) await markOccurrenceDone(db, task, next);
   else await markTaskDone(db, task.id);
 }
