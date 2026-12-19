@@ -114,6 +114,8 @@ export interface Idea {
   effort: IdeaEffort | null;
   /** Order to do them in: 1 = first; null = not ranked yet. */
   priority: number | null;
+  /** When it was marked done (built); null = still open. */
+  done_at: string | null;
 }
 
 export type IdeaEffort = 'quick_win' | 'long_view';
