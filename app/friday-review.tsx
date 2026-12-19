@@ -1,12 +1,13 @@
-// Friday review: 1) decide on stale tasks, 2) projects you manage: missing next
-// actions and phases at risk, 3) checkpoint of the week's objectives (achieved
-// or not, and why) with the frozen plan vs what was done, 4) objectives for the
-// next two weeks, 5) the email text to copy.
+// Friday review, one step per screen (Back / Next at the bottom):
+// 1) decide on stale tasks, 2) projects you manage that need something (missing
+// next action, phases at risk; hidden when you manage none), 3) light this
+// week's objectives, with plan vs done folded away, 4) objectives for the next
+// two weeks, 5) copy the email. Kept short on purpose: no helper paragraphs.
 // Same data as the connector's list_objectives / get_plan_vs_done /
 // list_stale_tasks / get_plan_email.
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { RiskBadge } from '../components/RiskBadge';
 import { showAlert } from '../lib/alert';
@@ -32,7 +33,7 @@ import {
 } from '../lib/fridayReview';
 import { isMeeting } from '../lib/meetings';
 import { effectiveCategory } from '../lib/categories';
-import { STATUS_LABEL_PT, planEmailHtml, planEmailText, type PlanEmailInput } from '../lib/planEmail';
+import { STATUS_LABEL_PT, isoWeek, planEmailHtml, planEmailText, type PlanEmailInput } from '../lib/planEmail';
 import { loadWeekPlan } from '../lib/weekPlans';
 import type { PlanDay } from '../lib/planner';
 import {
@@ -80,6 +81,8 @@ export default function FridayReviewScreen() {
   const [editing, setEditing] = useState<string | null>(null); // objective id or 'new:<week>'
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const [copied, setCopied] = useState(false);
+  const [step, setStep] = useState(0);
+  const [openStale, setOpenStale] = useState<string | null>(null);
   // Saved plans of the next two weeks (daily overview in the email).
   const [nextPlans, setNextPlans] = useState<Record<string, PlanDay[] | undefined>>({});
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
@@ -238,7 +241,8 @@ export default function FridayReviewScreen() {
 
   // ---------- rendering ----------
   const thisWeek = toDateKey(startOfWeek(new Date()));
-  const weekTitle = week === thisWeek ? 'This week' : week === addDaysKey(thisWeek, -7) ? 'Last week' : week === addDaysKey(thisWeek, 7) ? 'Next week' : null;
+  const weekTitle = week === thisWeek ? 'this week' : week === addDaysKey(thisWeek, -7) ? 'last week' : week === addDaysKey(thisWeek, 7) ? 'next week' : null;
+  const STATUS_COLOR = { achieved: '#059669', in_progress: '#FACC15', blocked: c.danger } as const;
 
   function renderObjective(o: WeeklyObjective, review: boolean) {
     if (editing === o.id) {
@@ -262,45 +266,53 @@ export default function FridayReviewScreen() {
     }
     const p = o.project_id ? projectsById.get(o.project_id) : null;
     const prog = objectiveProgress(o, tasksById);
+    const meta = [p?.name, prog.total ? `${prog.done}/${prog.total}` : null].filter(Boolean).join(' · ');
     return (
-      <View key={o.id} style={styles.objective}>
-        <Pressable onPress={() => setEditing(o.id)}>
-          <Text style={styles.objTitle}>{o.title}</Text>
-          <View style={styles.metaRow}>
-            {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
-            <Text style={styles.meta}>
-              {[p?.name, phaseName(o.phase_id) ? `phase: ${phaseName(o.phase_id)}` : null, prog.total ? `${prog.done} of ${prog.total} linked task${prog.total === 1 ? '' : 's'} done` : 'no linked tasks'].filter(Boolean).join(' · ')}
-            </Text>
-          </View>
-        </Pressable>
-        {review && (
-          <>
-            <View style={styles.chips}>
+      <View key={o.id} style={styles.row}>
+        <View style={styles.rowLine}>
+          <Pressable style={{ flex: 1 }} onPress={() => setEditing(o.id)}>
+            <View style={styles.titleLine}>
+              {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+              <Text style={styles.objTitle} numberOfLines={2}>
+                {o.title}
+              </Text>
+            </View>
+            {!!meta && <Text style={styles.meta}>{meta}</Text>}
+          </Pressable>
+          {review && (
+            <View style={styles.lights}>
               {(['achieved', 'in_progress', 'blocked'] as const).map((st) => (
-                <Pressable key={st} style={[styles.chip, o.status === st && styles[st]]} onPress={() => setStatus(o, st)}>
-                  <Text style={[styles.chipText, o.status === st && (st === 'in_progress' ? styles.chipOnTextDark : styles.chipOnText)]}>
-                    {st === 'achieved' ? '🟢' : st === 'in_progress' ? '🟡' : '🔴'} {STATUS_LABEL_PT[st]}
-                  </Text>
-                </Pressable>
+                <Pressable
+                  key={st}
+                  hitSlop={4}
+                  accessibilityLabel={STATUS_LABEL_PT[st]}
+                  onPress={() => setStatus(o, st)}
+                  style={[
+                    styles.light,
+                    { borderColor: STATUS_COLOR[st] },
+                    o.status === st && { backgroundColor: STATUS_COLOR[st] },
+                    o.status && o.status !== st && { opacity: 0.35 },
+                  ]}
+                />
               ))}
             </View>
-            {(o.status === 'in_progress' || o.status === 'blocked') && (
-              <>
-                <TextInput
-                  style={[styles.input, { marginTop: 8 }]}
-                  value={reasons[o.id] ?? ''}
-                  onChangeText={(v) => setReasons((r) => ({ ...r, [o.id]: v }))}
-                  onBlur={() => saveReason(o)}
-                  onSubmitEditing={() => saveReason(o)}
-                  placeholder={o.status === 'blocked' ? 'What is blocking it? (goes in the email)' : 'Why not finished? (goes in the email)'}
-                  placeholderTextColor={c.textMuted}
-                />
-                <Pressable hitSlop={6} onPress={() => carryOver(o)} style={{ marginTop: 8 }}>
-                  <Text style={styles.link}>↪ Carry to next week</Text>
-                </Pressable>
-              </>
-            )}
-          </>
+          )}
+        </View>
+        {review && (o.status === 'in_progress' || o.status === 'blocked') && (
+          <View style={styles.reasonLine}>
+            <TextInput
+              style={[styles.input, { flex: 1 }]}
+              value={reasons[o.id] ?? ''}
+              onChangeText={(v) => setReasons((r) => ({ ...r, [o.id]: v }))}
+              onBlur={() => saveReason(o)}
+              onSubmitEditing={() => saveReason(o)}
+              placeholder={o.status === 'blocked' ? 'What blocks it?' : 'Why not finished?'}
+              placeholderTextColor={c.textMuted}
+            />
+            <Pressable hitSlop={6} onPress={() => carryOver(o)}>
+              <Text style={styles.link}>↪ Next week</Text>
+            </Pressable>
+          </View>
         )}
       </View>
     );
@@ -311,7 +323,6 @@ export default function FridayReviewScreen() {
     const adding = editing === `new:${w}`;
     return (
       <View>
-        {list.length === 0 && !adding && <Text style={styles.empty}>No objectives yet.</Text>}
         {list.map((o) => renderObjective(o, review))}
         {adding ? (
           <ObjectiveEditor
@@ -327,8 +338,8 @@ export default function FridayReviewScreen() {
             }}
           />
         ) : (
-          <Pressable hitSlop={6} onPress={() => setEditing(`new:${w}`)} style={{ marginTop: 10 }}>
-            <Text style={styles.link}>+ Add objective</Text>
+          <Pressable hitSlop={6} onPress={() => setEditing(`new:${w}`)} style={{ paddingTop: 10 }}>
+            <Text style={styles.link}>+ Objective</Text>
           </Pressable>
         )}
       </View>
@@ -336,12 +347,12 @@ export default function FridayReviewScreen() {
   }
 
   function compareGroup(title: string, rows: CompareRow[], showPlanned: boolean) {
+    if (rows.length === 0) return null;
     return (
       <View style={{ marginTop: 10 }}>
-        <Text style={styles.groupTitle}>
+        <Text style={styles.subTitle}>
           {title} · {rows.length}
         </Text>
-        {rows.length === 0 && <Text style={styles.meta}>None.</Text>}
         {rows.map((r) => {
           const p = r.project_id ? projectsById.get(r.project_id) : null;
           return (
@@ -351,8 +362,8 @@ export default function FridayReviewScreen() {
                 {r.title}
               </Text>
               <Text style={styles.meta}>
-                {showPlanned ? `${formatHours(r.planned_hours)} planned · ` : ''}
-                {formatHours(r.logged_hours)} logged
+                {showPlanned ? `${formatHours(r.planned_hours)} / ` : ''}
+                {formatHours(r.logged_hours)}
               </Text>
             </Pressable>
           );
@@ -360,6 +371,15 @@ export default function FridayReviewScreen() {
       </View>
     );
   }
+
+  const countBadge = (n: number) =>
+    n === 0 ? (
+      <Text style={styles.allGood}>✓ All clear</Text>
+    ) : (
+      <View style={styles.countBadge}>
+        <Text style={styles.countText}>{n}</Text>
+      </View>
+    );
 
   if (loading) {
     return (
@@ -371,204 +391,253 @@ export default function FridayReviewScreen() {
 
   const next1 = addDaysKey(week, 7);
   const next2 = addDaysKey(week, 14);
+  const dueFriday = addDaysKey(nextMonday, 4);
+
+  // Managed projects: only the ones that need something are shown in full.
+  const projectRows = managed.map((p) => {
+    const problem = nextActionProblem(p, tasksById);
+    const risky = phases
+      .filter((ph) => ph.project_id === p.id)
+      .map((ph) => statuses.get(ph.id)!)
+      .filter((st) => st && (st.level === 'at_risk' || st.level === 'tight' || st.level === 'overdue'));
+    return { p, problem, risky };
+  });
+  const needsAttention = projectRows.filter((r) => r.problem || r.risky.length);
+  const onTrack = projectRows.length - needsAttention.length;
+  const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting' } as const;
+
+  type StepKey = 'stale' | 'projects' | 'checkpoint' | 'next' | 'email';
+  const steps: { key: StepKey; label: string }[] = [
+    { key: 'stale', label: 'Stale tasks' },
+    ...(managed.length > 0 ? [{ key: 'projects' as const, label: 'Projects' }] : []),
+    { key: 'checkpoint', label: `Week ${isoWeek(week)} objectives` },
+    { key: 'next', label: 'Next 2 weeks' },
+    { key: 'email', label: 'Email' },
+  ];
+  const stepIndex = Math.min(step, steps.length - 1);
+  const current = steps[stepIndex].key;
+  const isLast = stepIndex === steps.length - 1;
+
+  const header = (title: string, right?: React.ReactNode) => (
+    <View style={styles.cardHeader}>
+      <Text style={styles.cardTitle}>{title}</Text>
+      {right}
+    </View>
+  );
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <View style={styles.weekNav}>
-        <Pressable hitSlop={12} onPress={() => setWeek(addDaysKey(week, -7))}>
-          <Text style={styles.navArrow}>‹</Text>
-        </Pressable>
-        <Text style={styles.weekLabel}>
-          {weekTitle ? `${weekTitle} · ` : ''}week of {formatDateDMY(week).slice(0, 5)}
-        </Text>
-        <Pressable hitSlop={12} onPress={() => setWeek(addDaysKey(week, 7))}>
-          <Text style={styles.navArrow}>›</Text>
-        </Pressable>
-      </View>
-
-      {/* 1. Stale tasks */}
-      <Text style={styles.step}>1 · Stale tasks</Text>
-      <Text style={styles.helper}>
-        Work tasks untouched for {staleDays}+ days, with no due date or one already passed. Decide on each before
-        planning. (Change the {staleDays} days in Settings.)
-      </Text>
-      {stale.length === 0 ? (
-        <Text style={styles.good}>✓ Nothing stale.</Text>
-      ) : (
-        stale.map(({ task: t, daysUntouched }) => {
-          const p = projectsById.get(t.project_id);
-          return (
-            <View key={t.id} style={styles.staleRow}>
-              <Pressable onPress={() => router.push(`/task/${t.id}`)}>
-                <Text style={styles.objTitle}>{t.title}</Text>
-                <View style={styles.metaRow}>
-                  {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
-                  <Text style={styles.meta}>
-                    {[p?.name, `untouched ${daysUntouched} days`, t.due_date ? `was due ${formatDateDMY(t.due_date)}` : null].filter(Boolean).join(' · ')}
-                  </Text>
-                </View>
-              </Pressable>
-              <View style={styles.chips}>
-                <Pressable style={styles.chip} onPress={() => staleAction(t, 'keep')}>
-                  <Text style={styles.chipText}>Keep</Text>
-                </Pressable>
-                <Pressable style={styles.chip} onPress={() => staleAction(t, 'next_week')}>
-                  <Text style={styles.chipText}>📌 Next week</Text>
-                </Pressable>
-                <Pressable style={styles.chip} onPress={() => staleAction(t, 'due')}>
-                  <Text style={styles.chipText}>Due {shortDate(addDaysKey(nextMonday, 4))}</Text>
-                </Pressable>
-                <Pressable style={styles.chip} onPress={() => router.push(`/task/${t.id}`)}>
-                  <Text style={styles.chipText}>Break down…</Text>
-                </Pressable>
-                <Pressable style={styles.chip} onPress={() => staleAction(t, 'drop')}>
-                  <Text style={[styles.chipText, { color: c.danger }]}>Drop</Text>
-                </Pressable>
-              </View>
-            </View>
-          );
-        })
-      )}
-
-      {/* 2. Projects you manage */}
-      <Text style={styles.step}>2 · Projects you manage</Text>
-      {managed.length === 0 ? (
-        <Pressable hitSlop={6} onPress={() => router.push('/project-plans')}>
-          <Text style={styles.helper}>
-            None yet. When you're the project manager for a client, turn it on in <Text style={styles.link}>Project plans →</Text>
-          </Text>
-        </Pressable>
-      ) : (
-        <>
-          <Text style={styles.helper}>Each one needs a next action. Phases whose date is at risk are shown here too.</Text>
-          {managed.map((p) => {
-            const problem = nextActionProblem(p, tasksById);
-            const next = p.next_action_task_id ? tasksById.get(p.next_action_task_id) : undefined;
-            const risky = phases
-              .filter((ph) => ph.project_id === p.id)
-              .map((ph) => statuses.get(ph.id)!)
-              .filter((st) => st && (st.level === 'at_risk' || st.level === 'tight' || st.level === 'overdue'));
-            const picking = pickingNext === p.id;
-            const candidates = nextActionCandidates(p, tasks).filter((t) => t.id !== p.next_action_task_id);
-            return (
-              <View key={p.id} style={styles.staleRow}>
-                <View style={styles.metaRow}>
-                  <View style={[styles.dot, { backgroundColor: p.color }]} />
-                  <Text style={styles.objTitle}>{p.name}</Text>
-                </View>
-                {problem ? (
-                  <Text style={[styles.meta, { color: c.danger, marginTop: 4, fontSize: 13 }]}>
-                    ⚠ {p.name} {NEXT_ACTION_PROBLEM_TEXT[problem]}
-                    {problem !== 'missing' && next ? ` ("${next.title}")` : ''}.
-                  </Text>
-                ) : (
-                  <Text style={[styles.meta, { marginTop: 4, fontSize: 13 }]}>✓ Next: {next?.title}</Text>
-                )}
-                {problem &&
-                  (picking ? (
-                    <View style={{ marginTop: 4 }}>
-                      {candidates.map((t) => (
-                        <Pressable
-                          key={t.id}
-                          style={styles.linkedRow}
-                          onPress={() => {
-                            setPickingNext(null);
-                            run(() => updateProject(db, p.id, { next_action_task_id: t.id }));
-                          }}
-                        >
-                          <Text style={styles.compareTitle} numberOfLines={1}>
-                            → {t.title}
-                            {t.waiting_on ? ` · waiting on ${t.waiting_on}` : ''}
-                          </Text>
-                        </Pressable>
-                      ))}
-                      {candidates.length === 0 && <Text style={styles.meta}>No other open tasks.</Text>}
-                    </View>
-                  ) : null)}
-                {problem && (
-                  <View style={styles.chips}>
-                    {!picking && (
-                      <Pressable style={styles.chip} onPress={() => setPickingNext(p.id)}>
-                        <Text style={styles.chipText}>Pick a task</Text>
-                      </Pressable>
-                    )}
-                    <Pressable
-                      style={styles.chip}
-                      onPress={() => router.push({ pathname: '/new-task', params: { prefillProjectId: p.id, nextAction: '1' } })}
-                    >
-                      <Text style={styles.chipText}>+ New task (e.g. chase the client)</Text>
-                    </Pressable>
-                  </View>
-                )}
-                {risky.map((st) => (
-                  <View key={st.phase.id} style={[styles.metaRow, { marginTop: 6 }]}>
-                    <RiskBadge level={st.level} styles={styles} />
-                    <Text style={[styles.meta, { flex: 1 }]}>
-                      {st.phase.name}: {riskText(st)}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            );
-          })}
-          <Pressable hitSlop={6} onPress={() => router.push('/project-plans')} style={{ marginTop: 8 }}>
-            <Text style={styles.link}>🧭 Project plans →</Text>
+    <View style={styles.container}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        <View style={styles.weekNav}>
+          <Pressable hitSlop={12} onPress={() => setWeek(addDaysKey(week, -7))}>
+            <Text style={styles.navArrow}>‹</Text>
           </Pressable>
-        </>
-      )}
-
-      {/* 3. Checkpoint */}
-      <Text style={styles.step}>3 · Checkpoint: week of {shortDate(week)}</Text>
-      <Text style={styles.helper}>Light each objective: 🟢 done, 🟡 in progress (say why it isn't finished), 🔴 blocked or not started (say what blocks it).</Text>
-      {renderWeekObjectives(week, true)}
-
-      <Pressable style={styles.compareHeader} onPress={() => setShowCompare((v) => !v)}>
-        <Text style={styles.groupTitle}>
-          📋 Planned vs done
-          {comparison ? `: ${comparison.plannedDone.length} of ${comparison.plannedDone.length + comparison.plannedNotDone.length} planned tasks done` : ''}
-        </Text>
-        <Text style={styles.link}>{showCompare ? 'Hide' : 'Show'}</Text>
-      </Pressable>
-      {showCompare &&
-        (comparison && baseline ? (
-          <View>
-            <Text style={styles.meta}>
-              Compared with the plan frozen on {new Date(baseline.frozen_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}.
-            </Text>
-            {compareGroup('Planned and done', comparison.plannedDone, true)}
-            {compareGroup('Planned, not done', comparison.plannedNotDone, true)}
-            {compareGroup('Done, not planned', comparison.doneNotPlanned, false)}
+          <View style={{ alignItems: 'center' }}>
+            <Text style={styles.weekLabel}>Week {isoWeek(week)}</Text>
+            <Text style={styles.meta}>{weekTitle ?? `from ${shortDate(week)}`}</Text>
           </View>
-        ) : (
-          <Text style={styles.empty}>No plan was saved for this week, so there's nothing to compare.</Text>
-        ))}
+          <Pressable hitSlop={12} onPress={() => setWeek(addDaysKey(week, 7))}>
+            <Text style={styles.navArrow}>›</Text>
+          </Pressable>
+        </View>
 
-      {/* 4. Next two weeks */}
-      <Text style={styles.step}>4 · Objectives for the next two weeks</Text>
-      {[next1, next2].map((w) => (
-        <View key={w} style={{ marginBottom: 12 }}>
-          <View style={styles.weekHeader}>
-            <Text style={styles.groupTitle}>Week of {shortDate(w)}</Text>
-            <Pressable hitSlop={6} onPress={() => router.push({ pathname: '/plan-week', params: { week: w } })}>
-              <Text style={styles.link}>Plan this week →</Text>
+        {/* Step indicator: tap a segment to jump */}
+        <View style={styles.progress}>
+          {steps.map((s, i) => (
+            <Pressable
+              key={s.key}
+              hitSlop={6}
+              accessibilityLabel={s.label}
+              onPress={() => setStep(i)}
+              style={[styles.progressSeg, i <= stepIndex && { backgroundColor: c.accent }]}
+            />
+          ))}
+        </View>
+        <Text style={styles.stepCount}>
+          Step {stepIndex + 1} of {steps.length}
+        </Text>
+
+        {current === 'stale' && (
+          <View>
+            {header('Stale tasks', countBadge(stale.length))}
+            {stale.length > 0 && <Text style={styles.hint}>Tap one to decide.</Text>}
+            {stale.map(({ task: t, daysUntouched }) => {
+              const p = projectsById.get(t.project_id);
+              const open = openStale === t.id;
+              return (
+                <View key={t.id} style={styles.row}>
+                  <Pressable style={styles.rowLine} onPress={() => setOpenStale(open ? null : t.id)}>
+                    <View style={[styles.titleLine, { flex: 1 }]}>
+                      {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+                      <Text style={styles.objTitle} numberOfLines={1}>
+                        {t.title}
+                      </Text>
+                    </View>
+                    <Text style={styles.meta}>{daysUntouched}d</Text>
+                  </Pressable>
+                  {open && (
+                    <View style={styles.chips}>
+                      <Pressable style={styles.chip} onPress={() => staleAction(t, 'keep')}>
+                        <Text style={styles.chipText}>Keep</Text>
+                      </Pressable>
+                      <Pressable style={styles.chip} onPress={() => staleAction(t, 'next_week')}>
+                        <Text style={styles.chipText}>Next week</Text>
+                      </Pressable>
+                      <Pressable style={styles.chip} onPress={() => staleAction(t, 'due')}>
+                        <Text style={styles.chipText}>Due {shortDate(dueFriday)}</Text>
+                      </Pressable>
+                      <Pressable style={styles.chip} onPress={() => router.push(`/task/${t.id}`)}>
+                        <Text style={styles.chipText}>Open</Text>
+                      </Pressable>
+                      <Pressable style={styles.chip} onPress={() => staleAction(t, 'drop')}>
+                        <Text style={[styles.chipText, { color: c.danger }]}>Drop</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+          </View>
+        )}
+
+        {current === 'projects' && (
+          <View>
+            {header(
+              'Projects',
+              needsAttention.length ? countBadge(needsAttention.length) : countBadge(0)
+            )}
+            {needsAttention.map(({ p, problem, risky }) => {
+              const picking = pickingNext === p.id;
+              const candidates = nextActionCandidates(p, tasks).filter((t) => t.id !== p.next_action_task_id);
+              return (
+                <View key={p.id} style={styles.row}>
+                  <View style={styles.titleLine}>
+                    <View style={[styles.dot, { backgroundColor: p.color }]} />
+                    <Text style={[styles.objTitle, { flex: 1 }]}>{p.name}</Text>
+                    {problem && <Text style={styles.warn}>⚠ {PROBLEM_SHORT[problem]}</Text>}
+                  </View>
+                  {risky.map((st) => (
+                    <View key={st.phase.id} style={[styles.titleLine, { marginTop: 6 }]}>
+                      <RiskBadge level={st.level} styles={styles} />
+                      <Text style={styles.meta}>{st.phase.name}</Text>
+                    </View>
+                  ))}
+                  {problem &&
+                    (picking ? (
+                      <View style={{ marginTop: 4 }}>
+                        {candidates.map((t) => (
+                          <Pressable
+                            key={t.id}
+                            style={styles.linkedRow}
+                            onPress={() => {
+                              setPickingNext(null);
+                              run(() => updateProject(db, p.id, { next_action_task_id: t.id }));
+                            }}
+                          >
+                            <Text style={styles.compareTitle} numberOfLines={1}>
+                              → {t.title}
+                            </Text>
+                          </Pressable>
+                        ))}
+                        {candidates.length === 0 && <Text style={styles.meta}>No other open tasks.</Text>}
+                      </View>
+                    ) : (
+                      <View style={styles.chips}>
+                        <Pressable style={styles.chip} onPress={() => setPickingNext(p.id)}>
+                          <Text style={styles.chipText}>Pick next</Text>
+                        </Pressable>
+                        <Pressable
+                          style={styles.chip}
+                          onPress={() => router.push({ pathname: '/new-task', params: { prefillProjectId: p.id, nextAction: '1' } })}
+                        >
+                          <Text style={styles.chipText}>+ New task</Text>
+                        </Pressable>
+                      </View>
+                    ))}
+                </View>
+              );
+            })}
+            {onTrack > 0 && <Text style={[styles.meta, { paddingTop: 10 }]}>✓ {onTrack} on track</Text>}
+            <Pressable hitSlop={6} onPress={() => router.push('/project-plans')} style={{ paddingTop: 12 }}>
+              <Text style={styles.link}>Project plans →</Text>
             </Pressable>
           </View>
-          {renderWeekObjectives(w, false)}
-        </View>
-      ))}
+        )}
 
-      {/* 5. Email */}
-      <Text style={styles.step}>5 · Email text</Text>
-      <Text style={styles.helper}>In Portuguese, ready for your email. Copying keeps the green / yellow / red highlights when you paste into Outlook. The daily part comes from the saved plans of the next two weeks. The app doesn't send it.</Text>
-      <View style={styles.emailBox}>
-        <Text selectable style={styles.emailText}>
-          {emailText}
-        </Text>
+        {current === 'checkpoint' && (
+          <View>
+            {header(
+              `Week ${isoWeek(week)} objectives`,
+              <View style={styles.legend}>
+                {(['achieved', 'in_progress', 'blocked'] as const).map((st) => (
+                  <View key={st} style={[styles.legendDot, { backgroundColor: STATUS_COLOR[st] }]} />
+                ))}
+              </View>
+            )}
+            {renderWeekObjectives(week, true)}
+            <Pressable style={styles.foldRow} onPress={() => setShowCompare((v) => !v)}>
+              <Text style={styles.subTitle}>
+                Plan vs done{comparison ? ` · ${comparison.plannedDone.length}/${comparison.plannedDone.length + comparison.plannedNotDone.length}` : ''}
+              </Text>
+              <Text style={styles.meta}>{showCompare ? '▴' : '▾'}</Text>
+            </Pressable>
+            {showCompare &&
+              (comparison && baseline ? (
+                <View>
+                  {compareGroup('Done', comparison.plannedDone, true)}
+                  {compareGroup('Not done', comparison.plannedNotDone, true)}
+                  {compareGroup('Unplanned', comparison.doneNotPlanned, false)}
+                </View>
+              ) : (
+                <Text style={styles.meta}>No saved plan this week.</Text>
+              ))}
+          </View>
+        )}
+
+        {current === 'next' &&
+          [next1, next2].map((w) => (
+            <View key={w} style={{ marginBottom: 20 }}>
+              {header(
+                `Week ${isoWeek(w)}`,
+                <Pressable hitSlop={6} onPress={() => router.push({ pathname: '/plan-week', params: { week: w } })}>
+                  <Text style={styles.link}>Plan →</Text>
+                </Pressable>
+              )}
+              {renderWeekObjectives(w, false)}
+            </View>
+          ))}
+
+        {current === 'email' && (
+          <View>
+            {header('Email')}
+            <Pressable style={styles.primaryBtn} onPress={copyEmail}>
+              <Text style={styles.primaryText}>{copied ? '✓ Copied' : 'Copy email'}</Text>
+            </Pressable>
+            <View style={styles.emailBox}>
+              <Text selectable style={styles.emailText}>
+                {emailText}
+              </Text>
+            </View>
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Back / Next */}
+      <View style={styles.footer}>
+        <Pressable style={[styles.navBtn, stepIndex === 0 && { opacity: 0 }]} disabled={stepIndex === 0} onPress={() => setStep(stepIndex - 1)}>
+          <Text style={styles.navBtnText}>‹ Back</Text>
+        </Pressable>
+        {isLast ? (
+          <Pressable style={styles.navBtnPrimary} onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}>
+            <Text style={styles.primaryText}>Finish</Text>
+          </Pressable>
+        ) : (
+          <Pressable style={styles.navBtnPrimary} onPress={() => setStep(stepIndex + 1)}>
+            <Text style={styles.primaryText}>{steps[stepIndex + 1].label} ›</Text>
+          </Pressable>
+        )}
       </View>
-      <Pressable style={styles.primaryBtn} onPress={copyEmail}>
-        <Text style={styles.primaryText}>{copied ? '✓ Copied' : 'Copy email text'}</Text>
-      </Pressable>
-    </ScrollView>
+    </View>
   );
 }
 
@@ -708,6 +777,30 @@ function createStyles(c: ThemeColors) {
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 64, width: '100%', maxWidth: 720, alignSelf: 'center' },
     weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
+    cardHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    cardTitle: { fontSize: 16, fontWeight: '700', color: c.text },
+    allGood: { fontSize: 15, color: '#059669', fontWeight: '700' },
+    countBadge: { minWidth: 22, height: 22, borderRadius: 11, paddingHorizontal: 6, backgroundColor: c.danger, alignItems: 'center', justifyContent: 'center' },
+    countText: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+    row: { paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border, marginTop: 8 },
+    rowLine: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    titleLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+    reasonLine: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 },
+    lights: { flexDirection: 'row', gap: 8 },
+    light: { width: 22, height: 22, borderRadius: 11, borderWidth: 2 },
+    legend: { flexDirection: 'row', gap: 4 },
+    legendDot: { width: 8, height: 8, borderRadius: 4 },
+    warn: { fontSize: 12, color: c.danger, fontWeight: '600' },
+    subTitle: { fontSize: 13, fontWeight: '600', color: c.textSecondary },
+    progress: { flexDirection: 'row', gap: 6, marginTop: 12 },
+    progressSeg: { flex: 1, height: 4, borderRadius: 2, backgroundColor: c.border },
+    stepCount: { fontSize: 12, color: c.textMuted, marginTop: 6, marginBottom: 16 },
+    hint: { fontSize: 13, color: c.textMuted, marginTop: 4 },
+    footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border, backgroundColor: c.background, width: '100%', maxWidth: 720, alignSelf: 'center' },
+    navBtn: { paddingVertical: 10, paddingHorizontal: 12 },
+    navBtnText: { fontSize: 15, color: c.text, fontWeight: '500' },
+    navBtnPrimary: { backgroundColor: c.accent, borderRadius: 10, paddingVertical: 11, paddingHorizontal: 18 },
+    foldRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
     navArrow: { fontSize: 26, color: c.text, paddingHorizontal: 8 },
     weekLabel: { fontSize: 15, fontWeight: '600', color: c.text },
     step: { fontSize: 17, fontWeight: '700', color: c.text, marginTop: 24, marginBottom: 4 },
@@ -716,7 +809,7 @@ function createStyles(c: ThemeColors) {
     empty: { fontSize: 14, color: c.textMuted, marginVertical: 4 },
     objective: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     staleRow: { paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
-    objTitle: { fontSize: 15, fontWeight: '500', color: c.text },
+    objTitle: { fontSize: 15, fontWeight: '500', color: c.text, flexShrink: 1 },
     metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
     dot: { width: 8, height: 8, borderRadius: 4 },
     meta: { fontSize: 12, color: c.textMuted },
@@ -747,7 +840,7 @@ function createStyles(c: ThemeColors) {
     compareRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
     compareTitle: { flex: 1, fontSize: 14, color: c.text },
     weekHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 6 },
-    emailBox: { padding: 12, borderRadius: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    emailBox: { marginTop: 10, padding: 12, borderRadius: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     emailText: { fontSize: 14, color: c.text, lineHeight: 20 },
     primaryBtn: { backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 12 },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
