@@ -1,8 +1,10 @@
 // Friday review, one step per screen (Back / Next at the bottom):
-// 1) decide on stale tasks, 2) projects you manage that need something (missing
-// next action, phases at risk; hidden when you manage none), 3) light this
-// week's objectives, with plan vs done folded away, 4) objectives for the next
-// two weeks, 5) copy the email. Kept short on purpose: no helper paragraphs.
+// 1) decide on stale tasks, 2) slipped tasks: planned this week, not done, one
+// card at a time (Next week / New estimate / Waiting / Drop; a choice on a task
+// linked to an objective lights it and writes its reason), 3) projects you
+// manage that need something (missing next action, phases at risk; hidden when
+// you manage none), 4) light this week's objectives, with plan vs done folded
+// away, 5) objectives for the next two weeks, 6) copy the email. Kept short on purpose: no helper paragraphs.
 // Same data as the connector's list_objectives / get_plan_vs_done /
 // list_stale_tasks / get_plan_email.
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -32,6 +34,16 @@ import {
   type WeeklyObjective,
 } from '../lib/fridayReview';
 import { isMeeting } from '../lib/meetings';
+import { currentEstimate, estimateFields } from '../lib/estimate';
+import {
+  loadSlipDecisions,
+  objectiveUpdatesForSlip,
+  saveSlipDecisions,
+  slippedTasks,
+  type SlipDecision,
+  type SlipDecisions,
+  type SlipKind,
+} from '../lib/slipped';
 import { effectiveCategory } from '../lib/categories';
 import { STATUS_LABEL_PT, isoWeek, planEmailHtml, planEmailText, type PlanEmailInput } from '../lib/planEmail';
 import { loadWeekPlan } from '../lib/weekPlans';
@@ -88,6 +100,10 @@ export default function FridayReviewScreen() {
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
   const [pickingNext, setPickingNext] = useState<string | null>(null);
+  const [slipDecisions, setSlipDecisions] = useState<SlipDecisions>({});
+  const [slipAt, setSlipAt] = useState<string | null>(null); // task id of the card on screen
+  const [slipMode, setSlipMode] = useState<'estimate' | 'waiting' | null>(null);
+  const [slipInput, setSlipInput] = useState('');
 
   const weekEndIso = fromDateKey(addDaysKey(week, 7)).toISOString();
 
@@ -98,14 +114,16 @@ export default function FridayReviewScreen() {
     setProjects(projectRows);
     const start = fromDateKey(week).toISOString();
     const end = fromDateKey(addDaysKey(week, 7)).toISOString();
-    const [objs, staleRes, base, secs, phaseRows, ws] = await Promise.all([
+    const [objs, staleRes, base, secs, phaseRows, ws, slips] = await Promise.all([
       loadObjectives(userId, week, addDaysKey(week, 14)),
       listStaleTasks(db, userId, { tasks: taskRows, projects: projectRows }),
       loadBaseline(userId, week),
       loggedSecondsByTask(db, start, end),
       loadPhases(userId),
       loadWorkSettings(userId),
+      loadSlipDecisions(userId, week).catch(() => ({})),
     ]);
+    setSlipDecisions(slips);
     setPhases(phaseRows);
     setSettings(ws);
     setObjectives(objs);
@@ -182,6 +200,55 @@ export default function FridayReviewScreen() {
     if (kind === 'keep') run(() => updateTask(db, t.id, { status: t.status })); // touches it: the clock starts again
     if (kind === 'next_week') run(() => updateTask(db, t.id, { pinned_week: nextMonday }));
     if (kind === 'due') run(() => updateTask(db, t.id, { due_date: addDaysKey(nextMonday, 4) }));
+  }
+
+  // ---------- slipped tasks ----------
+  const slipped = useMemo(
+    () => (comparison ? slippedTasks(comparison.plannedNotDone, tasksById, slipDecisions) : []),
+    [comparison, tasksById, slipDecisions]
+  );
+  const slipOpen = slipped.filter((t) => !slipDecisions[t.id]);
+  const slipCurrent = slipped.find((t) => t.id === slipAt) ?? slipOpen[0] ?? null;
+  const knownWaiting = useMemo(
+    () => [...new Set(tasks.map((t) => t.waiting_on?.trim()).filter((x): x is string => !!x))].slice(0, 6),
+    [tasks]
+  );
+
+  async function decideSlip(t: Task, kind: SlipKind, extra: { hours?: number | null; waiting_on?: string | null } = {}) {
+    if (!userId) return;
+    const nextWeek = addDaysKey(week, 7);
+    const previous = slipDecisions[t.id];
+    const decision: SlipDecision = { kind, ...extra, at: new Date().toISOString() };
+    const reopen = t.status === 'cancelled' ? { status: 'not_started' as const } : {};
+    const taskFields =
+      kind === 'drop'
+        ? { status: 'cancelled' as const }
+        : kind === 'next_week'
+          ? { ...reopen, pinned_week: nextWeek }
+          : kind === 'estimate'
+            ? { ...reopen, pinned_week: nextWeek, ...estimateFields(t, extra.hours ?? null) }
+            : { ...reopen, waiting_on: extra.waiting_on?.trim() || null, waiting_until: nextWeek };
+    const { updates } = objectiveUpdatesForSlip({
+      task: t,
+      decision,
+      previous,
+      objectives: objectives.filter((o) => o.week_start === week),
+      nextWeekNumber: isoWeek(nextWeek),
+    });
+    const all = { ...slipDecisions, [t.id]: decision };
+    setSlipDecisions(all);
+    setObjectives((list) => list.map((o) => {
+      const u = updates.find((x) => x.id === o.id);
+      return u ? { ...o, status: u.status, reason: u.reason } : o;
+    }));
+    setSlipMode(null);
+    setSlipInput('');
+    setSlipAt(slipOpen.find((x) => x.id !== t.id)?.id ?? null);
+    await run(async () => {
+      await updateTask(db, t.id, taskFields);
+      await saveSlipDecisions(userId, week, all);
+      for (const u of updates) await updateObjective(userId, u.id, { status: u.status, reason: u.reason });
+    });
   }
 
   // ---------- objectives ----------
@@ -406,9 +473,10 @@ export default function FridayReviewScreen() {
   const onTrack = projectRows.length - needsAttention.length;
   const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting' } as const;
 
-  type StepKey = 'stale' | 'projects' | 'checkpoint' | 'next' | 'email';
+  type StepKey = 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'next' | 'email';
   const steps: { key: StepKey; label: string }[] = [
     { key: 'stale', label: 'Stale tasks' },
+    ...(baseline ? [{ key: 'slipped' as const, label: 'Slipped' }] : []),
     ...(managed.length > 0 ? [{ key: 'projects' as const, label: 'Projects' }] : []),
     { key: 'checkpoint', label: `Week ${isoWeek(week)} objectives` },
     { key: 'next', label: 'Next 2 weeks' },
@@ -497,6 +565,168 @@ export default function FridayReviewScreen() {
                 </View>
               );
             })}
+          </View>
+        )}
+
+        {current === 'slipped' && (
+          <View>
+            {header('Slipped', countBadge(slipOpen.length))}
+            {slipped.length > 0 && (
+              <View style={styles.slipDots}>
+                {slipped.map((t) => {
+                  const d = slipDecisions[t.id];
+                  const on = slipCurrent?.id === t.id;
+                  return (
+                    <Pressable
+                      key={t.id}
+                      hitSlop={6}
+                      accessibilityLabel={t.title}
+                      onPress={() => {
+                        setSlipAt(t.id);
+                        setSlipMode(null);
+                      }}
+                      style={[styles.slipDot, d && { backgroundColor: c.accent, borderColor: c.accent }, on && styles.slipDotOn]}
+                    />
+                  );
+                })}
+              </View>
+            )}
+            {slipCurrent ? (
+              (() => {
+                const t = slipCurrent;
+                const p = projectsById.get(t.project_id);
+                const row = comparison?.plannedNotDone.find((r) => r.task_id === t.id);
+                const linked = objectives.filter((o) => o.week_start === week && o.task_ids.includes(t.id));
+                const chosen = slipDecisions[t.id]?.kind;
+                const est = currentEstimate(t);
+                const BTNS: { kind: SlipKind; icon: string; label: string }[] = [
+                  { kind: 'next_week', icon: '➡️', label: `Week ${isoWeek(addDaysKey(week, 7))}` },
+                  { kind: 'estimate', icon: '⏱️', label: 'New estimate' },
+                  { kind: 'waiting', icon: '⏳', label: 'Waiting' },
+                  { kind: 'drop', icon: '🗑️', label: 'Drop' },
+                ];
+                return (
+                  <View style={styles.slipCard}>
+                    <View style={styles.titleLine}>
+                      {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+                      <Text style={styles.meta}>{p?.name}</Text>
+                    </View>
+                    <Pressable onPress={() => router.push(`/task/${t.id}`)}>
+                      <Text style={styles.slipTitle}>{t.title}</Text>
+                    </Pressable>
+                    <View style={styles.slipStats}>
+                      <Text style={styles.slipStat}>📅 {formatHours(row?.planned_hours ?? 0)}</Text>
+                      <Text style={styles.slipStat}>⏱️ {formatHours(row?.logged_hours ?? 0)}</Text>
+                      {est != null && <Text style={styles.slipStat}>🎯 {formatHours(est)}</Text>}
+                    </View>
+                    {linked.map((o) => (
+                      <View key={o.id} style={styles.slipObjective}>
+                        <Text style={styles.slipObjectiveText} numberOfLines={1}>
+                          🏁 {o.title}
+                        </Text>
+                      </View>
+                    ))}
+                    <View style={styles.slipGrid}>
+                      {BTNS.map((b) => {
+                        const on = chosen === b.kind || slipMode === b.kind;
+                        return (
+                          <Pressable
+                            key={b.kind}
+                            style={[styles.slipBtn, on && { borderColor: c.accent, backgroundColor: c.surfaceAlt }]}
+                            onPress={() => {
+                              if (b.kind === 'estimate') {
+                                setSlipMode('estimate');
+                                setSlipInput(est != null ? String(est) : '');
+                              } else if (b.kind === 'waiting') {
+                                setSlipMode('waiting');
+                                setSlipInput(t.waiting_on ?? '');
+                              } else decideSlip(t, b.kind);
+                            }}
+                          >
+                            <Text style={styles.slipIcon}>{b.icon}</Text>
+                            <Text style={[styles.slipBtnText, b.kind === 'drop' && { color: c.danger }]}>{b.label}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                    {slipMode === 'estimate' && (
+                      <View style={{ marginTop: 12 }}>
+                        <View style={styles.chips}>
+                          {[1, 2, 4, 8].map((h) => (
+                            <Pressable key={h} style={styles.chip} onPress={() => setSlipInput(String((Number(slipInput.replace(',', '.')) || 0) + h))}>
+                              <Text style={styles.chipText}>+{h}h</Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                        <View style={styles.reasonLine}>
+                          <TextInput
+                            style={[styles.input, { flex: 1 }]}
+                            value={slipInput}
+                            onChangeText={setSlipInput}
+                            keyboardType="decimal-pad"
+                            placeholder="h"
+                            placeholderTextColor={c.textMuted}
+                            autoFocus
+                          />
+                          <Pressable
+                            style={styles.primaryBtnSmall}
+                            onPress={() => {
+                              const h = Number(slipInput.replace(',', '.'));
+                              decideSlip(t, 'estimate', { hours: Number.isFinite(h) && h > 0 ? h : null });
+                            }}
+                          >
+                            <Text style={styles.primaryText}>✓</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                    {slipMode === 'waiting' && (
+                      <View style={{ marginTop: 12 }}>
+                        {knownWaiting.length > 0 && (
+                          <View style={styles.chips}>
+                            {knownWaiting.map((w) => (
+                              <Pressable key={w} style={[styles.chip, slipInput === w && styles.chipOn]} onPress={() => setSlipInput(w)}>
+                                <Text style={[styles.chipText, slipInput === w && styles.chipOnText]}>{w}</Text>
+                              </Pressable>
+                            ))}
+                          </View>
+                        )}
+                        <View style={styles.reasonLine}>
+                          <TextInput
+                            style={[styles.input, { flex: 1 }]}
+                            value={slipInput}
+                            onChangeText={setSlipInput}
+                            placeholder="Who?"
+                            placeholderTextColor={c.textMuted}
+                            onSubmitEditing={() => decideSlip(t, 'waiting', { waiting_on: slipInput })}
+                          />
+                          <Pressable style={styles.primaryBtnSmall} onPress={() => decideSlip(t, 'waiting', { waiting_on: slipInput })}>
+                            <Text style={styles.primaryText}>✓</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+                );
+              })()
+            ) : slipped.length > 0 ? (
+              <View>
+                {slipped.map((t) => {
+                  const d = slipDecisions[t.id];
+                  const p = projectsById.get(t.project_id);
+                  const ICON: Record<SlipKind, string> = { next_week: '➡️', estimate: '⏱️', waiting: '⏳', drop: '🗑️' };
+                  return (
+                    <Pressable key={t.id} style={[styles.row, styles.rowLine]} onPress={() => setSlipAt(t.id)}>
+                      {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+                      <Text style={[styles.objTitle, { flex: 1 }]} numberOfLines={1}>
+                        {t.title}
+                      </Text>
+                      <Text>{d ? ICON[d.kind] : ''}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
           </View>
         )}
 
@@ -846,6 +1076,19 @@ function createStyles(c: ThemeColors) {
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
     badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
+    slipDots: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+    slipDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: c.border },
+    slipDotOn: { transform: [{ scale: 1.35 }], borderColor: c.accent },
+    slipCard: { marginTop: 16, padding: 16, borderRadius: 14, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    slipTitle: { fontSize: 20, fontWeight: '700', color: c.text, marginTop: 6 },
+    slipStats: { flexDirection: 'row', gap: 16, marginTop: 10 },
+    slipStat: { fontSize: 14, color: c.textSecondary },
+    slipObjective: { marginTop: 10, alignSelf: 'flex-start', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4, backgroundColor: c.surfaceAlt },
+    slipObjectiveText: { fontSize: 13, color: c.text },
+    slipGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 },
+    slipBtn: { flexBasis: '47%', flexGrow: 1, alignItems: 'center', paddingVertical: 16, borderRadius: 12, borderWidth: 2, borderColor: c.border, backgroundColor: c.background },
+    slipIcon: { fontSize: 26 },
+    slipBtnText: { fontSize: 14, fontWeight: '600', color: c.text, marginTop: 4 },
     badgeText: { fontSize: 11, fontWeight: '600', color: c.text },
   });
 }
