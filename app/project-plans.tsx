@@ -3,7 +3,6 @@
 // status at a glance, next action, a timeline of its phases (target dates) and
 // one card per phase with progress, deadline risk and its tasks. Same data as
 // the connector's get_project_plan / create_phase / update_phase / set_next_action.
-import DateTimePicker from '../components/DateTimePickerCompat';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -23,6 +22,7 @@ import {
   type PhaseStatus,
   type ProjectPhase,
 } from '../lib/projectPlan';
+import { isoWeek } from '../lib/planEmail';
 import { listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
@@ -35,6 +35,25 @@ const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progr
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const shortDate = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
+
+// Phases are planned by week, not by day: the target date stored is the
+// Friday of the chosen week (end of the work week).
+function addDaysKey(key: string, n: number) {
+  const d = fromDateKey(key);
+  d.setDate(d.getDate() + n);
+  return toDateKey(d);
+}
+function fridayOf(key: string) {
+  const d = fromDateKey(key);
+  const isoDay = d.getDay() === 0 ? 7 : d.getDay();
+  return addDaysKey(key, 5 - isoDay);
+}
+const weekName = (key: string) => `Week ${isoWeek(key)}`;
+function weekRange(key: string) {
+  const mon = addDaysKey(fridayOf(key), -4);
+  const fri = fridayOf(key);
+  return mon.slice(5, 7) === fri.slice(5, 7) ? `${Number(mon.slice(8, 10))}–${shortDate(fri)}` : `${shortDate(mon)} – ${shortDate(fri)}`;
+}
 
 function daysBetween(fromKey: string, toKey: string) {
   return Math.round((fromDateKey(toKey).getTime() - fromDateKey(fromKey).getTime()) / 86_400_000);
@@ -245,8 +264,8 @@ export default function ProjectPlansScreen() {
         <Tile styles={styles} label="Status" value={worst ? LEVEL[worst].label : '—'} color={worst ? LEVEL[worst].color : c.textMuted} />
         <Tile
           styles={styles}
-          label="Next date"
-          value={nextPhase ? shortDate(nextPhase.phase.target_date) : '—'}
+          label="Next due"
+          value={nextPhase ? weekName(nextPhase.phase.target_date) : '—'}
           sub={nextPhase ? whenText(today, nextPhase.phase.target_date) : undefined}
         />
         <Tile styles={styles} label="Tasks" value={totalTasks ? `${doneTasks}/${totalTasks}` : '—'} sub={hoursLeft ? `${fmtH(hoursLeft)} left` : undefined}>
@@ -431,7 +450,7 @@ function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; tod
             {s.phase.done && <Text style={styles.markerCheck}>✓</Text>}
           </View>
           <Text style={[styles.markerText, i % 2 ? { top: 36 } : null]} numberOfLines={1}>
-            {shortDate(s.phase.target_date)}
+            W{isoWeek(s.phase.target_date)}
           </Text>
         </View>
       ))}
@@ -439,32 +458,33 @@ function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; tod
   );
 }
 
-function DateField({ value, onChange }: { value: string; onChange: (key: string) => void }) {
+function WeekField({ value, onChange, styles }: { value: string; onChange: (key: string) => void; styles: Styles }) {
+  const fri = fridayOf(value);
   return (
-    <DateTimePicker
-      value={fromDateKey(value)}
-      mode="date"
-      display={Platform.OS === 'ios' ? 'compact' : 'default'}
-      onChange={(_e, selected) => {
-        if (selected) onChange(toDateKey(selected));
-      }}
-    />
+    <View style={styles.weekField}>
+      <Pressable hitSlop={8} onPress={() => onChange(addDaysKey(fri, -7))} style={styles.weekArrow} accessibilityLabel="Week before">
+        <Text style={styles.weekArrowText}>‹</Text>
+      </Pressable>
+      <View style={{ alignItems: 'center', minWidth: 96 }}>
+        <Text style={styles.weekName}>{weekName(fri)}</Text>
+        <Text style={styles.meta}>{weekRange(fri)}</Text>
+      </View>
+      <Pressable hitSlop={8} onPress={() => onChange(addDaysKey(fri, 7))} style={styles.weekArrow} accessibilityLabel="Week after">
+        <Text style={styles.weekArrowText}>›</Text>
+      </Pressable>
+    </View>
   );
 }
 
 function NewPhase(props: { styles: Styles; c: ThemeColors; onSave: (name: string, date: string) => void; onCancel: () => void }) {
   const { styles, c } = props;
   const [name, setName] = useState('');
-  const [date, setDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 28);
-    return toDateKey(d);
-  });
+  const [date, setDate] = useState(() => fridayOf(addDaysKey(toDateKey(new Date()), 28)));
   return (
     <View style={styles.editor}>
       <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Phase name" placeholderTextColor={c.textMuted} autoFocus />
       <View style={styles.actions}>
-        <DateField value={date} onChange={setDate} />
+        <WeekField value={date} onChange={setDate} styles={styles} />
         <View style={{ flex: 1 }} />
         <Pressable style={styles.chip} onPress={props.onCancel}>
           <Text style={styles.chipText}>Cancel</Text>
@@ -532,7 +552,8 @@ function PhaseCard(props: {
           </View>
         </View>
         <View style={styles.phaseMeta}>
-          <Text style={styles.metaStrong}>{shortDate(phase.target_date)}</Text>
+          <Text style={styles.metaStrong}>{weekName(phase.target_date)}</Text>
+          <Text style={styles.meta}>{weekRange(phase.target_date)}</Text>
           {!phase.done && <Text style={styles.meta}>{whenText(props.today, phase.target_date)}</Text>}
           <View style={{ flex: 1 }} />
           {s.total > 0 && (
@@ -593,8 +614,9 @@ function PhaseCard(props: {
           <View style={styles.divider} />
           <TextInput style={styles.input} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
           <View style={styles.actions}>
-            <DateField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} />
-            <View style={{ flex: 1 }} />
+            <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} styles={styles} />
+          </View>
+          <View style={styles.actions}>
             <Pressable style={styles.chip} onPress={finishOrReopen}>
               <Text style={styles.chipText}>{phase.done ? '↩ Reopen phase' : '🏁 Finish phase'}</Text>
             </Pressable>
@@ -690,6 +712,10 @@ function createStyles(c: ThemeColors) {
     chipOn: { backgroundColor: '#059669', borderColor: '#059669' },
     chipText: { fontSize: 13, fontWeight: '500', color: c.text },
     chipOnText: { color: '#ffffff', fontWeight: '600' },
+    weekField: { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 4, paddingVertical: 4, backgroundColor: c.background },
+    weekArrow: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: c.surfaceAlt },
+    weekArrowText: { fontSize: 20, fontWeight: '600', color: c.text, marginTop: -2 },
+    weekName: { fontSize: 15, fontWeight: '700', color: c.text },
     input: { fontSize: 15, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: c.border, color: c.text, backgroundColor: c.background },
     editor: { padding: 12, marginBottom: 10, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     primaryBtn: { backgroundColor: c.accent, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 7 },
