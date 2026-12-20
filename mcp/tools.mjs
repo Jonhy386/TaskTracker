@@ -1307,7 +1307,13 @@ export function registerTools(server, { rest, userId }) {
     const isWork = (pid) => projectsById.get(pid)?.kind === 'work' && !projectsById.get(pid)?.is_closed;
     const meetings = ctx.tasks.filter((t) => t.task_type === 'meeting' && isWork(t.project_id));
     const work = ctx.tasks.filter((t) => t.task_type !== 'meeting' && !t.repeat_days);
-    const linked = work.filter((t) => t.phase_id === ph.id);
+    // A phase's work includes the tasks of the phases inside it (any depth).
+    const ids = new Set([ph.id]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const p of ctx.phases) if (p.parent_id && ids.has(p.parent_id) && !ids.has(p.id)) (ids.add(p.id), (grew = true));
+    }
+    const linked = work.filter((t) => ids.has(t.phase_id));
     const open = linked.filter(isOpenTask);
     const remaining = round2(open.reduce((s, t) => s + (hoursLeftOf(t) ?? 0), 0));
     const capacity = capacityBetween(ctx.settings, meetings, today, ph.target_date);
@@ -1322,6 +1328,7 @@ export function registerTools(server, { rest, userId }) {
     const level = ph.done ? 'done' : ph.target_date < today ? 'overdue' : linked.length === 0 ? 'no_tasks' : remaining > capacity ? 'at_risk' : committed > capacity ? 'tight' : 'ok';
     return {
       id: ph.id,
+      parent_id: ph.parent_id ?? null,
       name: ph.name,
       target_date: ph.target_date,
       done: !!ph.done,
@@ -1341,7 +1348,8 @@ export function registerTools(server, { rest, userId }) {
 
   // Same as projectProgress in lib/projectPlan.ts: phases without a weight share
   // what's left of 100% evenly; % done is always typed in by João, never computed.
-  function projectProgressOf(phases) {
+  function projectProgressOf(all) {
+    const phases = all.filter((p) => !p.parent_id); // weights and %s live on top-level phases only
     const set = phases.filter((p) => p.weight != null);
     const unset = phases.filter((p) => p.weight == null);
     const left = Math.max(0, 100 - set.reduce((s, p) => s + Number(p.weight), 0));
@@ -1365,7 +1373,7 @@ export function registerTools(server, { rest, userId }) {
     'get_project_plan',
     {
       description:
-        "Project management view of the projects João manages (managed = \"I'm managing a project here\"): each one's next action (flagged when missing, finished or waiting on someone, as in the Friday review) and its macro plan: phases with target dates (not ordered), progress of linked tasks, and the deadline risk: hours left on the phase's open tasks (estimate minus logged) vs João's work hours from today to the target date (work days minus holidays, days off, meetings and the daily buffer). risk: ok / tight (everything due by that date together doesn't fit) / at_risk (the phase alone doesn't fit) / overdue / done / no_tasks. Each phase also has a weight (% of the project; unset phases share what's left evenly), client_pct (% done as the client sees it, the one that gets paid) and my_pct (João's own view), all typed in by João, never computed from tasks; progress gives the project totals (sum of weight x %). Pass project for one project (also works if it isn't managed yet, to see its phases).",
+        "Project management view of the projects João manages (managed = \"I'm managing a project here\"): each one's next action (flagged when missing, finished or waiting on someone, as in the Friday review) and its macro plan: phases with target dates (not ordered), progress of linked tasks, and the deadline risk: hours left on the phase's open tasks (estimate minus logged) vs João's work hours from today to the target date (work days minus holidays, days off, meetings and the daily buffer). risk: ok / tight (everything due by that date together doesn't fit) / at_risk (the phase alone doesn't fit) / overdue / done / no_tasks. Phases can sit inside other phases (parent_id, any depth); a phase's tasks, progress and risk include its sub-phases. Top-level phases also have a weight (% of the project; unset phases share what's left evenly), client_pct (% done as the client sees it, the one that gets paid) and my_pct (João's own view), all typed in by João, never computed from tasks; progress gives the project totals (sum of weight x %). Pass project for one project (also works if it isn't managed yet, to see its phases).",
       inputSchema: { project: z.string().optional().describe('Project id, name, alias or workspace folder; default all managed projects') },
       annotations: readOnly,
     },
@@ -1397,11 +1405,13 @@ export function registerTools(server, { rest, userId }) {
         name: z.string().min(1).max(120),
         target_date: dateSchema.describe('YYYY-MM-DD'),
         task_ids: z.array(z.string()).optional().describe("Tasks of this project to link to the phase"),
+        parent_id: z.string().optional().describe('Put this phase inside another phase of the same project (sub-phase, any depth); omit for a top-level phase'),
       },
       annotations: write,
     },
-    safe(async ({ project, name, target_date, task_ids }) => {
+    safe(async ({ project, name, target_date, task_ids, parent_id }) => {
       const p = await resolveProject(project);
+      if (parent_id && (await checkPhase(parent_id)).project_id !== p.id) throw new Error('The parent phase is in another project.');
       if (p.kind !== 'work') throw new Error(`${p.name} is a personal project; macro plans are for work projects.`);
       const uid = await userId();
       if (!p.managed) await rest('PATCH', `projects?id=eq.${enc(p.id)}&user_id=eq.${uid}`, { managed: true, updated_at: nowIso() });
@@ -1412,6 +1422,7 @@ export function registerTools(server, { rest, userId }) {
         project_id: p.id,
         name: name.trim(),
         target_date,
+        parent_id: parent_id ?? null,
         done: false,
         sort: Date.now() % 1_000_000_000,
         created_by: 'claude',

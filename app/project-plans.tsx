@@ -115,7 +115,14 @@ export default function ProjectPlansScreen() {
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
   const [selectedId, setSelectedId] = useState<string | null>(params.project ?? readSelected());
   const [choosingProject, setChoosingProject] = useState(false);
-  const [openPhase, setOpenPhase] = useState<string | null>(null);
+  const [openIds, setOpenIds] = useState<Set<string>>(new Set());
+  const toggleOpen = (id: string) =>
+    setOpenIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [addingPhase, setAddingPhase] = useState(false);
   const [pickingNext, setPickingNext] = useState(!!params.project);
 
@@ -151,7 +158,7 @@ export default function ProjectPlansScreen() {
   function select(id: string) {
     setSelectedId(id);
     writeSelected(id);
-    setOpenPhase(null);
+    setOpenIds(new Set());
     setAddingPhase(false);
     setPickingNext(false);
     setChoosingProject(false);
@@ -180,14 +187,17 @@ export default function ProjectPlansScreen() {
 
   function removePhase(ph: ProjectPhase) {
     const linked = tasks.filter((t) => t.phase_id === ph.id);
-    showAlert(`Delete "${ph.name}"?`, linked.length ? 'Its tasks stay, just without a phase.' : undefined, [
+    const subs = phases.filter((x) => x.parent_id === ph.id);
+    const moveUp = linked.length || subs.length ? (ph.parent_id ? 'What was inside moves up one level.' : 'Its tasks stay, just without a phase.') : undefined;
+    showAlert(`Delete "${ph.name}"?`, moveUp, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
         style: 'destructive',
         onPress: () =>
           run(async () => {
-            for (const t of linked) await updateTask(db, t.id, { phase_id: null });
+            for (const t of linked) await updateTask(db, t.id, { phase_id: ph.parent_id ?? null });
+            for (const x of subs) await updatePhase(userId!, x.id, { parent_id: ph.parent_id ?? null });
             await deletePhase(userId!, ph.id);
           }),
       },
@@ -222,8 +232,11 @@ export default function ProjectPlansScreen() {
   }
 
   // ---------- one project ----------
-  const projectPhases = phases.filter((ph) => ph.project_id === project.id);
+  const allProjectPhases = phases.filter((ph) => ph.project_id === project.id);
+  // Top-level phases drive the summary, timeline and %; sub-phases show inside their parent.
+  const projectPhases = allProjectPhases.filter((ph) => !ph.parent_id || !allProjectPhases.some((x) => x.id === ph.parent_id));
   const projectStatuses = projectPhases.map((ph) => statuses.get(ph.id)).filter(Boolean) as PhaseStatus[];
+  const childrenOf = (id: string) => allProjectPhases.filter((x) => x.parent_id === id).map((x) => statuses.get(x.id)).filter(Boolean) as PhaseStatus[];
   const openStatuses = projectStatuses.filter((s) => !s.phase.done);
   const worst = SEVERITY.find((lv) => projectStatuses.some((s) => s.level === lv));
   const nextPhase = [...openStatuses].sort((a, b) => a.phase.target_date.localeCompare(b.phase.target_date))[0];
@@ -232,6 +245,42 @@ export default function ProjectPlansScreen() {
   const hoursLeft = openStatuses.reduce((n, s) => n + s.remaining, 0);
   const progress = projectProgress(projectPhases);
   const weights = phaseWeights(projectPhases);
+
+  // One phase card, with its sub-phases nested inside (any depth).
+  function renderPhase(s: PhaseStatus, depth: number): ReactNode {
+    const id = s.phase.id;
+    const subs = childrenOf(id);
+    return (
+      <PhaseCard
+        key={id}
+        s={s}
+        depth={depth}
+        subs={subs}
+        weight={weights.get(id) ?? 0}
+        today={today}
+        expanded={openIds.has(id)}
+        onToggle={() => toggleOpen(id)}
+        linked={tasks
+          .filter((t) => t.phase_id === id && t.status !== 'cancelled' && !isMeeting(t))
+          .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)))}
+        candidates={tasks.filter((t) => t.project_id === project!.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== id)}
+        styles={styles}
+        c={c}
+        onOpenTask={(tid) => router.push(`/task/${tid}`)}
+        onNewTask={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project!.id, phaseId: id } })}
+        onSave={(fields) => run(() => updatePhase(userId!, id, fields))}
+        onLink={(taskId, link) => run(() => updateTask(db, taskId, { phase_id: link ? id : null }))}
+        onToggleTask={(t) => run(() => updateTask(db, t.id, { status: isOpen(t) ? 'done' : 'not_started' }))}
+        onDelete={() => removePhase(s.phase)}
+        onAddSub={(name, date) => {
+          setOpenIds((prev) => new Set(prev).add(id));
+          run(() => createPhase(userId!, { project_id: project!.id, parent_id: id, name, target_date: date }));
+        }}
+      >
+        {subs.map((x) => renderPhase(x, depth + 1))}
+      </PhaseCard>
+    );
+  }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -337,30 +386,7 @@ export default function ProjectPlansScreen() {
           <Text style={styles.emptyText}>Add the first phase</Text>
         </Pressable>
       )}
-      {projectStatuses.map((s) => (
-        <PhaseCard
-          key={s.phase.id}
-          s={s}
-          weight={weights.get(s.phase.id) ?? 0}
-          today={today}
-          expanded={openPhase === s.phase.id}
-          onToggle={() => setOpenPhase(openPhase === s.phase.id ? null : s.phase.id)}
-          linked={tasks
-            .filter((t) => t.phase_id === s.phase.id && t.status !== 'cancelled' && !isMeeting(t))
-            .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)))}
-          candidates={tasks.filter(
-            (t) => t.project_id === project.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== s.phase.id
-          )}
-          styles={styles}
-          c={c}
-          onOpenTask={(id) => router.push(`/task/${id}`)}
-          onNewTask={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project.id, phaseId: s.phase.id } })}
-          onSave={(fields) => run(() => updatePhase(userId!, s.phase.id, fields))}
-          onLink={(taskId, link) => run(() => updateTask(db, taskId, { phase_id: link ? s.phase.id : null }))}
-          onToggleTask={(t) => run(() => updateTask(db, t.id, { status: isOpen(t) ? 'done' : 'not_started' }))}
-          onDelete={() => removePhase(s.phase)}
-        />
-      ))}
+      {projectStatuses.map((s) => renderPhase(s, 0))}
 
       <Pressable hitSlop={8} onPress={() => stopManaging(project)} style={{ marginTop: 32, alignSelf: 'center' }}>
         <Text style={styles.meta}>Stop managing {project.name}</Text>
@@ -541,13 +567,20 @@ function WeekField({ value, onChange, styles }: { value: string; onChange: (key:
   );
 }
 
-function NewPhase(props: { styles: Styles; c: ThemeColors; onSave: (name: string, date: string) => void; onCancel: () => void }) {
+function NewPhase(props: {
+  styles: Styles;
+  c: ThemeColors;
+  defaultDate?: string;
+  placeholder?: string;
+  onSave: (name: string, date: string) => void;
+  onCancel: () => void;
+}) {
   const { styles, c } = props;
   const [name, setName] = useState('');
-  const [date, setDate] = useState(() => fridayOf(addDaysKey(toDateKey(new Date()), 28)));
+  const [date, setDate] = useState(() => fridayOf(props.defaultDate ?? addDaysKey(toDateKey(new Date()), 28)));
   return (
     <View style={styles.editor}>
-      <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Phase name" placeholderTextColor={c.textMuted} autoFocus />
+      <TextInput style={styles.input} value={name} onChangeText={setName} placeholder={props.placeholder ?? 'Phase name'} placeholderTextColor={c.textMuted} autoFocus />
       <View style={styles.actions}>
         <WeekField value={date} onChange={setDate} styles={styles} />
         <View style={{ flex: 1 }} />
@@ -564,6 +597,11 @@ function NewPhase(props: { styles: Styles; c: ThemeColors; onSave: (name: string
 
 function PhaseCard(props: {
   s: PhaseStatus;
+  /** 0 = top-level phase; deeper = sub-phase (no weight or %s). */
+  depth: number;
+  subs: PhaseStatus[];
+  children?: ReactNode;
+  onAddSub: (name: string, date: string) => void;
   weight: number;
   today: string;
   expanded: boolean;
@@ -574,7 +612,7 @@ function PhaseCard(props: {
   c: ThemeColors;
   onOpenTask: (id: string) => void;
   onNewTask: () => void;
-  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
+  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>) => void;
   onLink: (taskId: string, link: boolean) => void;
   onToggleTask: (t: Task) => void;
   onDelete: () => void;
@@ -584,6 +622,8 @@ function PhaseCard(props: {
   const lv = LEVEL[s.level];
   const [name, setName] = useState(phase.name);
   const [linking, setLinking] = useState(false);
+  const [addingSub, setAddingSub] = useState(false);
+  const top = props.depth === 0;
   const [search, setSearch] = useState('');
   const q = search.trim().toLowerCase();
   const shown = props.candidates.filter((t) => !q || t.title.toLowerCase().includes(q)).slice(0, 20);
@@ -611,10 +651,10 @@ function PhaseCard(props: {
       : null;
 
   return (
-    <View style={[styles.phaseCard, { borderLeftColor: phase.done ? c.border : lv.color }]}>
+    <View style={[top ? styles.phaseCard : styles.subCard, { borderLeftColor: phase.done ? c.border : lv.color }]}>
       <Pressable onPress={props.onToggle}>
         <View style={styles.phaseTop}>
-          <Text style={[styles.phaseName, phase.done && styles.doneText]} numberOfLines={2}>
+          <Text style={[top ? styles.phaseName : styles.subName, phase.done && styles.doneText]} numberOfLines={2}>
             {phase.name}
           </Text>
           <View style={[styles.badge, { backgroundColor: lv.color + '22' }]}>
@@ -626,21 +666,45 @@ function PhaseCard(props: {
           <Text style={styles.meta}>{weekRange(phase.target_date)}</Text>
           {!phase.done && <Text style={styles.meta}>{whenText(props.today, phase.target_date)}</Text>}
           <View style={{ flex: 1 }} />
-          <View style={styles.weightPill}>
-            <Text style={styles.weightPillText}>{pctText(props.weight)} of project</Text>
-          </View>
+          {top ? (
+            <View style={styles.weightPill}>
+              <Text style={styles.weightPillText}>{pctText(props.weight)} of project</Text>
+            </View>
+          ) : s.total > 0 ? (
+            <Text style={styles.meta}>
+              {s.done}/{s.total}
+            </Text>
+          ) : null}
         </View>
-        <View style={styles.pctRow}>
-          <View style={{ flex: 1 }}>
-            <DualBar styles={styles} client={phase.client_pct ?? 0} mine={phase.my_pct ?? 0} color={phase.done ? c.textMuted : lv.color} />
+        {top ? (
+          <View style={styles.pctRow}>
+            <View style={{ flex: 1 }}>
+              <DualBar styles={styles} client={phase.client_pct ?? 0} mine={phase.my_pct ?? 0} color={phase.done ? c.textMuted : lv.color} />
+            </View>
+            <Text style={styles.pctText}>{phase.client_pct == null ? '–' : pctText(phase.client_pct)}</Text>
           </View>
-          <Text style={styles.pctText}>{phase.client_pct == null ? '–' : pctText(phase.client_pct)}</Text>
-        </View>
+        ) : (
+          s.total > 0 && <Bar styles={styles} pct={s.done / s.total} color={phase.done ? c.textMuted : lv.color} />
+        )}
+        {/* sub-phases at a glance (collapsed): one coloured chip each */}
+        {!props.expanded && props.subs.length > 0 && (
+          <View style={styles.subChips}>
+            {props.subs.map((x) => (
+              <View key={x.phase.id} style={styles.subChip}>
+                <View style={[styles.subDot, { backgroundColor: x.phase.done ? c.textMuted : LEVEL[x.level].color }]} />
+                <Text style={[styles.subChipText, x.phase.done && styles.doneText]} numberOfLines={1}>
+                  {x.phase.name}
+                </Text>
+              </View>
+            ))}
+          </View>
+        )}
       </Pressable>
 
       {props.expanded && (
         <View style={{ marginTop: 10 }}>
           {fitLine && <Text style={styles.fit}>{fitLine}</Text>}
+          {props.children}
           {props.linked.map((t) => (
             <View key={t.id} style={styles.taskRow}>
               <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={[styles.check, !isOpen(t) && styles.checkOn]}>
@@ -681,23 +745,41 @@ function PhaseCard(props: {
               <Pressable style={styles.chip} onPress={() => setLinking(true)}>
                 <Text style={styles.chipText}>🔗 Add existing</Text>
               </Pressable>
+              <Pressable style={styles.chip} onPress={() => setAddingSub(true)}>
+                <Text style={styles.chipText}>＋ Sub-phase</Text>
+              </Pressable>
             </View>
+          )}
+          {addingSub && (
+            <NewPhase
+              styles={styles}
+              c={c}
+              defaultDate={phase.target_date}
+              placeholder="Sub-phase name, e.g. Design"
+              onCancel={() => setAddingSub(false)}
+              onSave={(n, d) => {
+                setAddingSub(false);
+                props.onAddSub(n, d);
+              }}
+            />
           )}
 
           <View style={styles.divider} />
+          {top && (
           <View style={styles.pctFields}>
             <PctField label="Weight" value={phase.weight} placeholder={pctText(props.weight)} styles={styles} c={c} onSave={(v) => props.onSave({ weight: v })} />
             <PctField label="Client" value={phase.client_pct} styles={styles} c={c} onSave={(v) => props.onSave({ client_pct: v })} />
             <PctField label="You" value={phase.my_pct} styles={styles} c={c} onSave={(v) => props.onSave({ my_pct: v })} />
           </View>
-          {taskPct != null && (
+          )}
+          {top && taskPct != null && (
             <Pressable hitSlop={6} onPress={() => props.onSave({ my_pct: taskPct })} style={{ marginTop: 6 }}>
               <Text style={styles.meta}>
                 Tasks say {taskPct}% · <Text style={styles.linkColor}>use for "You"</Text>
               </Text>
             </Pressable>
           )}
-          <TextInput style={[styles.input, { marginTop: 12 }]} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
+          <TextInput style={[styles.input, { marginTop: top ? 12 : 0 }]} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
           <View style={styles.actions}>
             <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} styles={styles} />
           </View>
@@ -796,6 +878,12 @@ function createStyles(c: ThemeColors) {
 
     phaseCard: { padding: 14, marginBottom: 10, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderLeftWidth: 5 },
     phaseTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    subCard: { padding: 10, marginBottom: 8, borderRadius: 10, backgroundColor: c.background, borderWidth: 1, borderColor: c.border, borderLeftWidth: 4 },
+    subName: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text },
+    subChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
+    subChip: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: c.surfaceAlt, maxWidth: 160 },
+    subDot: { width: 7, height: 7, borderRadius: 4 },
+    subChipText: { fontSize: 12, fontWeight: '600', color: c.textSecondary },
     phaseName: { flex: 1, fontSize: 16, fontWeight: '700', color: c.text },
     phaseMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
     badge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },

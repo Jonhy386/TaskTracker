@@ -24,6 +24,8 @@ export interface ProjectPhase {
   /** 'YYYY-MM-DD' (required: a plan without dates is nothing). */
   target_date: string;
   done: boolean;
+  /** The phase this one sits inside (null = top-level phase of the project). Any depth. */
+  parent_id: string | null;
   /** % of the whole project this phase is worth (null = share what's left evenly). */
   weight: number | null;
   /** % done as the client sees it (the one that gets paid). Typed in, never computed. */
@@ -66,7 +68,7 @@ function writeCache(list: ProjectPhase[]) {
 
 // ---------- phases ----------
 
-const COLUMNS = 'id, project_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
+const COLUMNS = 'id, project_id, parent_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
 
 export const sortPhases = (list: ProjectPhase[]) =>
   [...list].sort(
@@ -87,7 +89,7 @@ export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
 
 export async function createPhase(
   userId: string,
-  fields: { project_id: string; name: string; target_date: string }
+  fields: { project_id: string; name: string; target_date: string; parent_id?: string | null }
 ): Promise<ProjectPhase> {
   const now = new Date().toISOString();
   const row: ProjectPhase = {
@@ -95,6 +97,7 @@ export async function createPhase(
     project_id: fields.project_id,
     name: fields.name.trim(),
     target_date: fields.target_date,
+    parent_id: fields.parent_id ?? null,
     done: false,
     weight: null,
     client_pct: null,
@@ -112,7 +115,7 @@ export async function createPhase(
 export async function updatePhase(
   userId: string,
   id: string,
-  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>
+  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('project_phases')
@@ -120,6 +123,17 @@ export async function updatePhase(
     .eq('user_id', userId)
     .eq('id', id);
   if (error) throw error;
+}
+
+/** Ids of a phase and every phase inside it, at any depth. */
+export function phaseAndDescendants(phases: ProjectPhase[], id: string): Set<string> {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of phases) if (p.parent_id && out.has(p.parent_id) && !out.has(p.id)) (out.add(p.id), (grew = true));
+  }
+  return out;
 }
 
 /** Deletes a phase (unlink its tasks first with updateTask). */
@@ -145,7 +159,8 @@ export function phaseWeights(phases: ProjectPhase[]): Map<string, number> {
 }
 
 /** Project % done (0-100) by client and by João: sum of phase weight x phase %. */
-export function projectProgress(phases: ProjectPhase[]): { client: number; mine: number; weightTotal: number } {
+export function projectProgress(all: ProjectPhase[]): { client: number; mine: number; weightTotal: number } {
+  const phases = all.filter((p) => !p.parent_id);
   const w = phaseWeights(phases);
   let client = 0;
   let mine = 0;
@@ -245,7 +260,9 @@ export function phaseStatuses(opts: {
   }
   const out = new Map<string, PhaseStatus>();
   for (const phase of phases) {
-    const linked = (byPhase.get(phase.id) ?? []).filter((t) => t.status !== 'cancelled');
+    // A phase's work includes the tasks of the phases inside it.
+    const ids = phaseAndDescendants(phases, phase.id);
+    const linked = [...ids].flatMap((id) => byPhase.get(id) ?? []).filter((t) => t.status !== 'cancelled');
     const open = linked.filter(isOpen);
     const remaining = round(open.reduce((s, t) => s + (hoursLeft(t) ?? 0), 0));
     const noEstimate = open.filter((t) => currentEstimate(t) == null).length;
