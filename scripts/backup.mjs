@@ -1,5 +1,5 @@
 // Local backup of all TaskTracker data (every table in the public schema).
-// Writes backups/tasktracker-YYYY-MM-DD.json and keeps the newest 8.
+// Writes backups/tasktracker-YYYY-MM-DD.json and keeps the newest 2.
 // Uses SUPABASE_ACCESS_TOKEN from .env.local (same as run-sql.mjs).
 // Usage: node scripts/backup.mjs   (scheduled weekly via Windows Task Scheduler)
 // The backups/ folder ignores itself (backups/.gitignore = *), so nothing in it is ever committed.
@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const KEEP = 8;
+const KEEP = 2;
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = path.join(root, 'backups');
 const logFile = path.join(dir, 'backup.log');
