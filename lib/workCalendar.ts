@@ -101,6 +101,15 @@ export function isWorkDay(settings: WorkSettings, date: Date): boolean {
   return settings.workDays.includes(isoDay) && !holidayName(date) && !settings.daysOff.includes(toDateKey(date));
 }
 
+/**
+ * The week to plan: this week on Monday to Friday, the next one once Friday is
+ * over (Saturday and Sunday).
+ */
+export function planningWeek(now: Date = new Date()): Date {
+  const d = now.getDay();
+  return addDays(startOfWeek(now), d === 6 || d === 0 ? 7 : 0);
+}
+
 /** Monday 00:00 of the week containing `date`. */
 export function startOfWeek(date: Date): Date {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());

@@ -41,7 +41,7 @@ export function WeekObjectives(props: {
     return (
       <Pressable hitSlop={6} onPress={openReview} style={{ marginTop: 6 }}>
         <Text style={styles.muted}>
-          🎯 No objectives for this week · <Text style={styles.link}>add them in the Friday review →</Text>
+          🎯 <Text style={styles.link}>+ Objectives</Text>
         </Text>
       </Pressable>
     );
@@ -49,7 +49,7 @@ export function WeekObjectives(props: {
 
   return (
     <View style={styles.box}>
-      <Text style={styles.title}>🎯 Objectives this week</Text>
+      <Text style={styles.title}>🎯 Objectives</Text>
       {objectives.map((o) => {
         const prog = objectiveProgress(o, tasksById);
         const p = o.project_id ? projectsById.get(o.project_id) : undefined;
@@ -60,7 +60,7 @@ export function WeekObjectives(props: {
         else if (o.status === 'blocked') state = { text: '🔴 Blocked', color: c.danger };
         else if (o.status === 'in_progress') state = { text: '🟡 In progress', color: '#D97706' };
         else if (prog.total === 0) state = { text: 'No linked tasks', color: c.textMuted };
-        else if (unplanned > 0) state = { text: `⚠ Slipping: ${unplanned} open task${unplanned === 1 ? '' : 's'} not in this week's plan`, color: '#D97706' };
+        else if (unplanned > 0) state = { text: `⚠ ${unplanned} not planned`, color: '#D97706' };
         else state = { text: plannedIds ? 'On track' : 'No plan yet', color: plannedIds ? '#059669' : c.textMuted };
         return (
           <Pressable key={o.id} style={styles.row} onPress={openReview}>
