@@ -24,6 +24,12 @@ export interface ProjectPhase {
   /** 'YYYY-MM-DD' (required: a plan without dates is nothing). */
   target_date: string;
   done: boolean;
+  /** % of the whole project this phase is worth (null = share what's left evenly). */
+  weight: number | null;
+  /** % done as the client sees it (the one that gets paid). Typed in, never computed. */
+  client_pct: number | null;
+  /** % done in João's own view. Typed in, never computed. */
+  my_pct: number | null;
   sort: number;
   created_by: string | null;
   created_at: string;
@@ -60,7 +66,7 @@ function writeCache(list: ProjectPhase[]) {
 
 // ---------- phases ----------
 
-const COLUMNS = 'id, project_id, name, target_date, done, sort, created_by, created_at, updated_at';
+const COLUMNS = 'id, project_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
 
 export const sortPhases = (list: ProjectPhase[]) =>
   [...list].sort(
@@ -71,7 +77,10 @@ export const sortPhases = (list: ProjectPhase[]) =>
 export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
   const { data, error } = await supabase.from('project_phases').select(COLUMNS).eq('user_id', userId);
   if (error || !data) return readCache() ?? [];
-  const list = sortPhases((data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done })));
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  const list = sortPhases(
+    (data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) }))
+  );
   writeCache(list);
   return list;
 }
@@ -87,6 +96,9 @@ export async function createPhase(
     name: fields.name.trim(),
     target_date: fields.target_date,
     done: false,
+    weight: null,
+    client_pct: null,
+    my_pct: null,
     sort: Date.now() % 1_000_000_000,
     created_by: null,
     created_at: now,
@@ -100,7 +112,7 @@ export async function createPhase(
 export async function updatePhase(
   userId: string,
   id: string,
-  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done'>>
+  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('project_phases')
@@ -114,6 +126,36 @@ export async function updatePhase(
 export async function deletePhase(userId: string, id: string): Promise<void> {
   const { error } = await supabase.from('project_phases').delete().eq('user_id', userId).eq('id', id);
   if (error) throw error;
+}
+
+// ---------- project % done (manual) ----------
+
+/**
+ * Weight of each phase in the project: its own weight when set; phases without
+ * one share what's left of 100% evenly.
+ */
+export function phaseWeights(phases: ProjectPhase[]): Map<string, number> {
+  const set = phases.filter((p) => p.weight != null);
+  const unset = phases.filter((p) => p.weight == null);
+  const left = Math.max(0, 100 - set.reduce((s, p) => s + (p.weight ?? 0), 0));
+  const out = new Map<string, number>();
+  for (const p of set) out.set(p.id, p.weight ?? 0);
+  for (const p of unset) out.set(p.id, unset.length ? left / unset.length : 0);
+  return out;
+}
+
+/** Project % done (0-100) by client and by João: sum of phase weight x phase %. */
+export function projectProgress(phases: ProjectPhase[]): { client: number; mine: number; weightTotal: number } {
+  const w = phaseWeights(phases);
+  let client = 0;
+  let mine = 0;
+  for (const p of phases) {
+    const wt = w.get(p.id) ?? 0;
+    client += (wt * (p.client_pct ?? 0)) / 100;
+    mine += (wt * (p.my_pct ?? 0)) / 100;
+  }
+  const weightTotal = [...w.values()].reduce((s, x) => s + x, 0);
+  return { client: Math.round(client * 10) / 10, mine: Math.round(mine * 10) / 10, weightTotal: Math.round(weightTotal * 10) / 10 };
 }
 
 // ---------- progress and risk ----------
