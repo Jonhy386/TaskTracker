@@ -7,7 +7,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { DragHandle } from '../../components/DragHandle';
 import { WeekObjectives } from '../../components/WeekObjectives';
 import { showAlert } from '../../lib/alert';
-import { formatDateDMY, formatHours } from '../../lib/format';
+import { formatDateDMY, formatHours, shortDate } from '../../lib/format';
 import {
   DEFAULT_PLAN_RULES,
   PLAN_RULE_LABELS,
@@ -63,7 +63,7 @@ function weekLabel(monday: Date) {
       : toDateKey(monday) === toDateKey(addDays(thisMonday, 7))
         ? 'Next week'
         : null;
-  const range = `${formatDateDMY(toDateKey(monday)).slice(0, 5)} – ${formatDateDMY(toDateKey(fri)).slice(0, 5)}`;
+  const range = `${shortDate(toDateKey(monday))} – ${shortDate(toDateKey(fri))}`;
   return { title: `Week ${isoWeek(toDateKey(monday))}`, sub: rel ? `${rel} · ${range}` : range };
 }
 
@@ -394,7 +394,7 @@ export default function PlanWeekScreen() {
           </Text>
           <Text style={styles.itemMeta}>
             {project?.name ?? ''}
-            {task?.due_date && !task.repeat_days ? ` · due ${formatDateDMY(task.due_date).slice(0, 5)}` : ''}
+            {task?.due_date && !task.repeat_days ? ` · due ${shortDate(task.due_date)}` : ''}
             {item.moved ? ' · ✋ moved' : ''}
             {task && day && movedFrom(task, day.date) ? ` · moved from ${formatDayShort(movedFrom(task, day.date)!)}` : ''}
             {finished && item.occurrence && task?.status !== 'cancelled' ? ` · ✓ done for ${formatDayShort(item.occurrence)}` : ''}
@@ -576,7 +576,7 @@ export default function PlanWeekScreen() {
         {isDesktop ? (
           <View style={styles.colHeader}>
             <Text style={[styles.dayHeader, { marginBottom: 0 }, isToday && { color: c.link }]}>
-              {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
+              {WEEKDAY[date.getDay()]} {shortDate(d.date)}
             </Text>
             <Text style={[styles.dayMeta, over && styles.warn]}>
               {d.capacity > 0
@@ -598,7 +598,7 @@ export default function PlanWeekScreen() {
         ) : (
           <View style={styles.dayHeadRow}>
             <Text style={[styles.dayHeader, { marginBottom: 0 }, isToday && { color: c.link }]}>
-              {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
+              {WEEKDAY[date.getDay()]} {shortDate(d.date)}
             </Text>
             {d.capacity > 0 ? (
               <>
@@ -680,7 +680,7 @@ export default function PlanWeekScreen() {
     if (remainingHours(t) <= 0) return { text: 'Estimate used up', warn: true };
     if (overflowHours.has(t.id)) return { text: `Doesn't fit · ${formatHours(overflowHours.get(t.id)!)}`, warn: true };
     if (elsewhere[t.id]) return { text: 'Planned in another week' };
-    if (t.start_date && t.start_date > weekEnd) return { text: `Starts ${formatDateDMY(t.start_date).slice(0, 5)}` };
+    if (t.start_date && t.start_date > weekEnd) return { text: `Starts ${shortDate(t.start_date)}` };
     return { text: shown.kind === 'saved' ? 'New since the plan was saved' : 'Not planned' };
   };
   const unplanned = tasks
@@ -722,7 +722,7 @@ export default function PlanWeekScreen() {
             <View style={styles.metaRow}>
               <Text style={styles.itemMeta} numberOfLines={1}>
                 {project?.name ?? ''}
-                {t.due_date ? ` · due ${formatDateDMY(t.due_date).slice(0, 5)}` : ''}
+                {t.due_date ? ` · due ${shortDate(t.due_date)}` : ''}
               </Text>
               <View style={[styles.pill, why.warn && styles.pillWarn]}>
                 <Text style={[styles.pillText, why.warn && styles.warn]}>{why.text}</Text>
@@ -745,7 +745,7 @@ export default function PlanWeekScreen() {
             {dropDays.map((d) => (
               <Pressable key={d.date} style={styles.dayChip} onPress={() => applyMove(t.id, d.date)}>
                 <Text style={styles.dayChipText}>
-                  {WEEKDAY[fromDateKey(d.date).getDay()]} {formatDateDMY(d.date).slice(0, 2)}
+                  {WEEKDAY[fromDateKey(d.date).getDay()]} {Number(d.date.slice(8, 10))}
                 </Text>
               </Pressable>
             ))}

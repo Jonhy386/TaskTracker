@@ -58,12 +58,13 @@ export function TodayDesktop() {
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
+  // Rest of this week's plan (other days, incl. slipped ones), one row per task, like the phone.
+  const [weekIds, setWeekIds] = useState<string[]>([]);
   // Personal tasks stay hidden unless asked for (the app is mainly for work).
   const [showPersonal, setShowPersonal] = useState(false);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pick, setPick] = useState('');
-  const [pickFocused, setPickFocused] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newProject, setNewProject] = useState('');
 
@@ -94,7 +95,15 @@ export function TodayDesktop() {
     // Waits for another task that isn't done yet: hidden until it unlocks.
     // Waiting on someone else: hidden too (it shows under "Time to chase" once its date comes).
     const blocked = new Set(all.filter((t) => t.blocked || t.waiting_on).map((t) => t.id));
-    setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null);
+    const todayItems = plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null;
+    setPlanned(todayItems);
+    const todayIds = new Set((todayItems ?? []).map((i) => i.task_id));
+    const rest = new Set<string>();
+    for (const d of plan?.days ?? []) {
+      if (d.date === today) continue;
+      for (const i of d.items) if (!i.meeting && !i.occurrence && !todayIds.has(i.task_id) && !blocked.has(i.task_id)) rest.add(i.task_id);
+    }
+    setWeekIds([...rest]);
   }, [db, session]);
 
   useRemoteRefresh(reload);
@@ -125,6 +134,11 @@ export function TodayDesktop() {
     })
     .sort((a, b) => (dueOf(a) ?? '').localeCompare(dueOf(b) ?? ''));
   const plannedHours = (planned ?? []).reduce((x, i) => x + i.hours, 0);
+  const shownElsewhere = new Set([...dueToday, ...overdue].map((t) => t.id));
+  const allWeek = weekIds
+    .map((id) => taskById.get(id))
+    .filter((t): t is Task => !!t && isOpen(t) && !t.waiting_on && !t.blocked && !shownElsewhere.has(t.id));
+  const week = allWeek.filter(shown);
   // Waiting on someone else and the date has come: chase them.
   const chase = open
     .filter((t) => !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
@@ -133,6 +147,7 @@ export function TodayDesktop() {
   const hiddenPersonal = showPersonal
     ? 0
     : allMeetings.filter(isPersonal).length +
+      allWeek.filter(isPersonal).length +
       allOpen.filter((t) => {
         if (!isPersonal(t) || plannedIds.has(t.id)) return false;
         const d = dueOf(t);
@@ -143,11 +158,19 @@ export function TodayDesktop() {
   const q = pick.trim().toLowerCase();
   const pickRank = (t: Task) =>
     (plannedIds.has(t.id) ? 0 : 4) + (t.status === 'in_progress' ? 0 : 2) + (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
-  // Pick a task: work tasks only.
-  const pickList = allOpen
-    .filter((t) => t.id !== running?.task_id && !isPersonal(t) && (!q || t.title.toLowerCase().includes(q)))
-    .sort((a, b) => pickRank(a) - pickRank(b))
-    .slice(0, 7);
+  // Search (same as the phone): nothing listed until you type; matches task or
+  // project name; work tasks unless personal is shown.
+  const pickList = !q
+    ? []
+    : allOpen
+        .filter(
+          (t) =>
+            t.id !== running?.task_id &&
+            shown(t) &&
+            ((projectById.get(t.project_id)?.name ?? '') + ' ' + t.title).toLowerCase().includes(q)
+        )
+        .sort((a, b) => pickRank(a) - pickRank(b))
+        .slice(0, 7);
 
   async function toggleTimer(task: Task) {
     if (running?.task_id === task.id) await stopTimer(db, running.id);
@@ -161,7 +184,6 @@ export function TodayDesktop() {
   async function startFromPick(task: Task) {
     await startTimer(db, task.id);
     setPick('');
-    setPickFocused(false);
     reload();
   }
   async function addForToday() {
@@ -248,17 +270,15 @@ export function TodayDesktop() {
               style={s.pickInput}
               value={pick}
               onChangeText={setPick}
-              onFocus={() => setPickFocused(true)}
-              onBlur={() => setTimeout(() => setPickFocused(false), 200)}
               onSubmitEditing={() => pickList[0] && startFromPick(pickList[0])}
               placeholder={
                 running
-                  ? "⇄  Interrupted? Type a task to switch to (this one pauses, Stop brings it back)"
-                  : "⏱  What are you working on? Type to start a timer"
+                  ? "🔍  Switch to a task…"
+                  : "🔍  Any task…"
               }
               placeholderTextColor={c.textMuted}
             />
-            {(pickFocused || !!q) && (
+            {!!q && (
               <View style={s.pickList}>
                 {pickList.length === 0 ? (
                   <Text style={s.muted}>No open tasks match.</Text>
@@ -283,25 +303,29 @@ export function TodayDesktop() {
                 )}
               </View>
             )}
-            {!running && <View style={s.chips}>
-              <Text style={s.muted}>Or a whole project:</Text>
+            {/* One click = time on a whole project (assign it later), like the phone's ▶ buttons. */}
+            <View style={s.chips}>
               {projects
-                .filter((p) => !p.is_closed && p.kind !== 'personal')
-                .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
-                .map((p) => (
-                  <Pressable
-                    key={p.id}
-                    style={(st) => [s.chip, (st as { hovered?: boolean }).hovered && s.pickRowHover]}
-                    onPress={async () => {
-                      await startProjectTimer(db, p.id);
-                      reload();
-                    }}
-                  >
-                    <View style={[s.dot, { backgroundColor: p.color }]} />
-                    <Text style={s.chipText}>{p.name}</Text>
-                  </Pressable>
-                ))}
-            </View>}
+                .filter((p) => !p.is_closed && p.kind === 'work')
+                .map((p) => {
+                  const on = !!running && !running.task_id && running.project_id === p.id;
+                  return (
+                    <Pressable
+                      key={p.id}
+                      style={(st) => [s.chip, (st as { hovered?: boolean }).hovered && s.pickRowHover, on && { backgroundColor: p.color, borderColor: p.color }]}
+                      onPress={async () => {
+                        if (on) return;
+                        await startProjectTimer(db, p.id);
+                        reload();
+                      }}
+                    >
+                      <Text style={[s.chipText, on && { color: '#fff' }]}>{on ? '●' : '▶'}</Text>
+                      <View style={[s.dot, { backgroundColor: on ? '#fff' : p.color }]} />
+                      <Text style={[s.chipText, on && { color: '#fff' }]}>{p.name}</Text>
+                    </Pressable>
+                  );
+                })}
+            </View>
           </View>
         )}
 
@@ -368,8 +392,14 @@ export function TodayDesktop() {
         )}
 
         {overdue.length > 0 && (
-          <Section s={s} title="Overdue" count={overdue.length} danger>
+          <Section s={s} title="Late" count={overdue.length} danger>
             {overdue.map((t) => row(t))}
+          </Section>
+        )}
+
+        {week.length > 0 && (
+          <Section s={s} title="This week" count={week.length}>
+            {week.map((t) => row(t))}
           </Section>
         )}
 

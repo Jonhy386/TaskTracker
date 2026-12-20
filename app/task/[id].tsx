@@ -18,15 +18,7 @@ import {
 } from 'react-native';
 import { ElapsedTime } from '../../components/ElapsedTime';
 import { showAlert } from '../../lib/alert';
-import {
-  formatDateDMY,
-  formatDateTimeDMY,
-  formatDuration,
-  formatDueDate,
-  formatHours,
-  formatTimeOnly,
-  parseHours,
-} from '../../lib/format';
+import { formatDateDMY, formatDateTimeDMY, formatDueDate, formatDuration, formatHours, formatTimeOnly, parseHours, shortDate } from '../../lib/format';
 import {
   deleteTask,
   getRunningSession,
@@ -570,7 +562,7 @@ export function TaskDetail({
                   <Text style={[styles.metaText, { color: c.link }]}>
                     {f.status === 'done' ? '✓ ' : '→ '}
                     {f.title}
-                    {f.due_date && !f.repeat_days ? ` · due ${formatDateDMY(f.due_date).slice(0, 5)}` : ''} ›
+                    {f.due_date && !f.repeat_days ? ` · due ${shortDate(f.due_date)}` : ''} ›
                   </Text>
                 </Pressable>
               ))}
@@ -695,7 +687,7 @@ export function TaskDetail({
                     refresh();
                   }}
                 >
-                  <Text style={styles.doneButtonText}>Done for {formatDateDMY(nextDue).slice(0, 5)}</Text>
+                  <Text style={styles.doneButtonText}>Done for {shortDate(nextDue)}</Text>
                 </Pressable>
               )}
               <Pressable onPress={handleMarkDone} style={{ alignSelf: 'center', marginTop: 10 }}>
@@ -708,7 +700,7 @@ export function TaskDetail({
             </Pressable>
           ) : null}
 
-          {(!isOthers(task) || sessions.length > 0) && <Text style={styles.sectionTitle}>Time Sessions</Text>}
+          {(!isOthers(task) || sessions.length > 0) && <Text style={styles.sectionTitle}>Time sessions</Text>}
           {isOthers(task) && sessions.length === 0 ? null : sessions.length === 0 ? (
             <Text style={styles.emptyText}>No sessions logged yet.</Text>
           ) : (

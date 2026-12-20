@@ -408,7 +408,7 @@ export function registerTools(server, { rest, userId }) {
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
         phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does it (their name); null = back to the user. Someone else's tasks are reminders only (no time, planning or estimates)."),
-        waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same project, mine or someone else\'s) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
+        waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same phase, mine or someone else\'s, as in the app\'s Project plans) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
       },
       annotations: write,
     },
@@ -433,7 +433,9 @@ export function registerTools(server, { rest, userId }) {
         const ids = [...new Set(patch.waits_for ?? [])].filter((x) => x !== task_id);
         for (const id of ids) {
           const dep = await getOne('tasks', id);
-          if (dep.project_id !== current.project_id) throw new Error(`"${dep.title}" is in another project: a task can only wait for tasks of its own project.`);
+          if (dep.project_id !== current.project_id) throw new Error(`"${dep.title}" is in another project: a task can only wait for tasks of its own phase.`);
+          // Same rule as the app (Project plans): only tasks of the same phase.
+          if ((dep.phase_id ?? null) !== ((patch.phase_id !== undefined ? patch.phase_id : current.phase_id) ?? null)) throw new Error(`"${dep.title}" is in another phase: a task can only wait for tasks of its own phase.`);
         }
         patch.waits_for = ids.length ? ids.join(',') : null;
       }

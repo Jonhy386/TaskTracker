@@ -38,8 +38,8 @@ import { currentEstimate } from '../lib/estimate';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** Task due date, small: '23/Dec'. */
-const dueLabel = (k: string) => `${Number(k.slice(8, 10))}/${MONTHS[Number(k.slice(5, 7)) - 1]}`;
+/** Task due date, small: '23 Dec' (same style as everywhere). */
+const dueLabel = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const shortDate = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
 

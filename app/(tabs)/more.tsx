@@ -19,7 +19,7 @@ const ITEMS: {
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Needs Review', icon: '📋', route: '/needs-review' },
+  { label: 'Needs review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },

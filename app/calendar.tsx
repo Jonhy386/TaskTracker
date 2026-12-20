@@ -9,7 +9,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatHours } from '../lib/format';
+import { formatDateDMY, formatHours, shortDate } from '../lib/format';
 import { planWeek, withRemainingHours, type PlanDay } from '../lib/planner';
 import { listProjects, listSessionsOverlapping, listTasks } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
@@ -323,7 +323,7 @@ export default function CalendarScreen() {
           <Text style={styles.navArrow}>‹</Text>
         </Pressable>
         <Text style={styles.weekTitle}>
-          {formatDateDMY(weekKey).slice(0, 5)} – {formatDateDMY(toDateKey(new Date(monday.getTime() + 4 * 864e5))).slice(0, 5)}
+          {shortDate(weekKey)} – {shortDate(toDateKey(new Date(monday.getTime() + 4 * 864e5)))}
         </Text>
         <Pressable onPress={() => shiftWeek(1)} hitSlop={12}>
           <Text style={styles.navArrow}>›</Text>
