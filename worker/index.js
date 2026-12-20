@@ -1,5 +1,6 @@
 // Serves the PWA, plus:
-// GET /api/now -> running timer and next item for the iPhone widget (see supabase/migrations/2026-12-widget-now.sql).
+// GET /api/now -> running timer and next item for the iPhone widget (see supabase/migrations/2026-12-widget-now.sql,
+//                 updated by 2026-12-widget-estimate.sql: the next task carries estimate_minutes).
 // /mcp         -> the TaskTracker connector for Claude on the phone, behind OAuth (see mcp/remote.mjs).
 import { withConnector } from '../mcp/remote.mjs';
 
