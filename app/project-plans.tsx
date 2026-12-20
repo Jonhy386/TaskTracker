@@ -26,7 +26,8 @@ import {
 } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
 import { PhasePicker, phasePath } from '../components/PhasePicker';
-import { createTask, listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
+import { createTask, listOthersTasks, listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
+import { OthersSection } from '../components/OthersTasks';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
@@ -127,11 +128,20 @@ export default function ProjectPlansScreen() {
   const [addingPhase, setAddingPhase] = useState(false);
   const [pickingNext, setPickingNext] = useState(!!params.project);
 
+  // Someone else's tasks (reminders only): kept out of phases and risk, own section at the bottom.
+  const [othersTasks, setOthersTasks] = useState<Task[]>([]);
   const reload = useCallback(async () => {
     if (!userId) return;
-    const [p, t, ph, s] = await Promise.all([listProjects(db), listTasks(db), loadPhases(userId), loadWorkSettings(userId)]);
+    const [p, t, ph, s, o] = await Promise.all([
+      listProjects(db),
+      listTasks(db),
+      loadPhases(userId),
+      loadWorkSettings(userId),
+      listOthersTasks(db),
+    ]);
     setProjects(p);
     setTasks(t);
+    setOthersTasks(o);
     setPhases(ph);
     setSettings(s);
     setLoading(false);
@@ -420,6 +430,14 @@ export default function ProjectPlansScreen() {
         </Pressable>
       )}
       {projectStatuses.map((s) => renderPhase(s, 0))}
+
+      <OthersSection
+        tasks={othersTasks.filter((t) => t.project_id === project.id)}
+        projects={new Map(projects.map((p) => [p.id, p]))}
+        showProject={false}
+        onChange={reload}
+        style={{ marginTop: 16 }}
+      />
 
       <Pressable hitSlop={8} onPress={() => stopManaging(project)} style={{ marginTop: 32, alignSelf: 'center' }}>
         <Text style={styles.meta}>Stop managing {project.name}</Text>

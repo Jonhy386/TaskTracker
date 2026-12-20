@@ -268,7 +268,7 @@ export function registerTools(server, { rest, userId }) {
     'list_tasks',
     {
       description:
-        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal.",
+        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal. Tasks with an assignee are done by someone else: reminders only (no time, planning or estimates).",
       inputSchema: {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
         status: z.enum(STATUSES).optional(),
@@ -323,10 +323,11 @@ export function registerTools(server, { rest, userId }) {
         needs_minutes: z.boolean().nullable().optional().describe("Meetings: a 'Send minutes' follow-up after it (null = project default)"),
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: hours of preparation needed beforehand (null/0 = none); the app creates a linked "Prepare" task'),
         phase_id: z.string().nullable().optional().describe('Managed projects: the macro-plan phase this task moves forward (id from get_project_plan)'),
+        assignee: z.string().max(80).nullable().optional().describe("Someone else does this task (their name); omit/null = the user does it. Someone else's tasks are reminders only: never planned, timed or estimated; the app shows them only in Project plans (👤 Others section at the bottom)."),
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id, assignee }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
@@ -335,6 +336,7 @@ export function registerTools(server, { rest, userId }) {
       checkDueDate(p, { due_date, task_type, repeat_days });
       checkCategory(p, category);
       const isMtg = task_type === 'meeting';
+      const who = isMtg ? null : assignee?.trim() || null;
       const now = nowIso();
       const [row] = await rest('POST', 'tasks', {
         id: uuid(),
@@ -347,8 +349,9 @@ export function registerTools(server, { rest, userId }) {
         created_at: now,
         updated_at: now,
         total_time_seconds: 0,
-        estimate_hours: task_type === 'meeting' ? null : estimate_hours ?? null,
-        category: task_type === 'meeting' ? null : await resolveCategory(category ?? null),
+        estimate_hours: task_type === 'meeting' || who ? null : estimate_hours ?? null,
+        category: task_type === 'meeting' || who ? null : await resolveCategory(category ?? null),
+        assignee: who,
         task_type: task_type ?? 'task',
         start_time: task_type === 'meeting' ? start_time : null,
         end_time: task_type === 'meeting' ? end_time : null,
@@ -402,6 +405,7 @@ export function registerTools(server, { rest, userId }) {
         needs_minutes: z.boolean().nullable().optional().describe("Meetings: 'Send minutes' follow-up (null = project default)"),
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
         phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
+        assignee: z.string().max(80).nullable().optional().describe("Someone else does it (their name); null = back to the user. Someone else's tasks are reminders only (no time, planning or estimates)."),
       },
       annotations: write,
     },
@@ -417,6 +421,8 @@ export function registerTools(server, { rest, userId }) {
       }
       if (patch.category !== undefined) patch.category = await resolveCategory(patch.category);
       if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
+      if (patch.assignee !== undefined) patch.assignee = patch.assignee?.trim() || null;
+      if (patch.assignee) patch.pinned_week = null; // someone else's: never planned
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
@@ -645,6 +651,7 @@ export function registerTools(server, { rest, userId }) {
     safe(async ({ minutes, task_id, project, ended_at }) => {
       if (!task_id && !project) throw new Error('Pass task_id or project.');
       const task = task_id ? await getOne('tasks', task_id) : null;
+      if (task?.assignee?.trim()) throw new Error(`${task.assignee} does this task: it is a reminder only, no time is logged on it.`);
       const projectId = task ? task.project_id : (await resolveProject(project)).id;
       const end = ended_at ? new Date(ended_at) : new Date();
       if (isNaN(end.getTime())) throw new Error('ended_at is not a valid date');
@@ -1161,6 +1168,7 @@ export function registerTools(server, { rest, userId }) {
         !(t.due_date && t.due_date >= today) &&
         !(t.pinned_week && t.pinned_week >= thisWeek) &&
         !(t.waiting_on && t.waiting_until && t.waiting_until >= today) &&
+        !t.assignee?.trim() &&
         !plannedIds.has(t.id)
     );
     const sessions = candidates.length
@@ -1294,7 +1302,7 @@ export function registerTools(server, { rest, userId }) {
     const [projects, phases, tasks, settings] = await Promise.all([
       listProjects(),
       rest('GET', `project_phases?user_id=eq.${uid}&select=*&order=target_date,sort`),
-      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id,assignee`),
       workSettings(),
     ]);
     return { projects, phases, tasks, settings };
@@ -1306,7 +1314,7 @@ export function registerTools(server, { rest, userId }) {
     const phasesById = new Map(ctx.phases.map((p) => [p.id, p]));
     const isWork = (pid) => projectsById.get(pid)?.kind === 'work' && !projectsById.get(pid)?.is_closed;
     const meetings = ctx.tasks.filter((t) => t.task_type === 'meeting' && isWork(t.project_id));
-    const work = ctx.tasks.filter((t) => t.task_type !== 'meeting' && !t.repeat_days);
+    const work = ctx.tasks.filter((t) => t.task_type !== 'meeting' && !t.repeat_days && !t.assignee?.trim());
     // A phase's work includes the tasks of the phases inside it (any depth).
     const ids = new Set([ph.id]);
     for (let grew = true; grew; ) {
@@ -1390,6 +1398,10 @@ export function registerTools(server, { rest, userId }) {
           next_action: p.managed ? nextActionOf(p, ctx.tasks) : null,
           progress: projectProgressOf(ctx.phases.filter((ph) => ph.project_id === p.id)),
           phases: ctx.phases.filter((ph) => ph.project_id === p.id).map((ph) => phaseStatus(ph, ctx, today)),
+          // Someone else's open tasks (reminders only; not in progress or risk).
+          others: ctx.tasks
+            .filter((t) => t.project_id === p.id && t.assignee?.trim() && isOpenTask(t))
+            .map((t) => ({ id: t.id, title: t.title, assignee: t.assignee, due_date: t.due_date, phase_id: t.phase_id })),
         })),
       };
     })

@@ -43,6 +43,8 @@ export interface Task {
   estimate_hours: number | null;
   /** Updated total estimate once time is logged (lib/estimate.ts); null = use estimate_hours. */
   revised_estimate_hours?: number | null;
+  /** Someone else does it (their name); null = me. Shown as a reminder only: never planned, timed or estimated. */
+  assignee?: string | null;
   /** Monday ('YYYY-MM-DD') of the week this task must be planned in, or null. */
   pinned_week: string | null;
   task_type: TaskType;

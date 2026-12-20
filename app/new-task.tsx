@@ -1,5 +1,6 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
 import { CategoryPicker, EstimateHint } from '../components/CategoryPicker';
+import { WhoPicker } from '../components/WhoPicker';
 import { EMPTY_MEETING, MeetingFields, meetingFieldsOrError, type MeetingDraft } from '../components/MeetingFields';
 import { PhasePicker, phasePath } from '../components/PhasePicker';
 import { Picker } from '@react-native-picker/picker';
@@ -49,6 +50,8 @@ export default function NewTaskScreen() {
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [estimate, setEstimate] = useState('');
   const [category, setCategory] = useState<string | null>(null);
+  // Someone else does it: a reminder only (no estimate or category).
+  const [assignee, setAssignee] = useState('');
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -93,10 +96,12 @@ export default function NewTaskScreen() {
     }
     setSaving(true);
     try {
+      const who = meeting.type === 'meeting' ? null : assignee.trim() || null;
       const created = await createTask(db, {
         ...meetingResult.fields,
-        estimate_hours: estimateHours,
-        category: meeting.type === 'meeting' || projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : category,
+        estimate_hours: who ? null : estimateHours,
+        category: who || meeting.type === 'meeting' || projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : category,
+        assignee: who,
         title: title.trim(),
         description: description.trim() || null,
         project_id: projectId,
@@ -105,7 +110,7 @@ export default function NewTaskScreen() {
       if (ideaId) {
         await deleteIdea(db, ideaId);
       }
-      if (nextAction === '1' && meeting.type !== 'meeting') {
+      if (nextAction === '1' && meeting.type !== 'meeting' && !who) {
         await updateProject(db, created.project_id, { next_action_task_id: created.id });
       }
       if (phase && meeting.type !== 'meeting' && projectPhases.some((p) => p.id === phase)) {
@@ -188,7 +193,15 @@ export default function NewTaskScreen() {
 
       <MeetingFields value={meeting} onChange={setMeeting} />
 
-      {meeting.type === 'task' && (
+      {/* Only when adding a task into a phase from Project plans. */}
+      {meeting.type === 'task' && !!phaseId && (
+        <>
+          <Text style={styles.label}>Who does it?</Text>
+          <WhoPicker value={assignee} onChange={setAssignee} />
+        </>
+      )}
+
+      {meeting.type === 'task' && !assignee.trim() && (
         <>
           {/* Categories are for work tasks only. */}
           {projects.find((p) => p.id === projectId)?.kind !== 'personal' && (

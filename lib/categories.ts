@@ -163,7 +163,7 @@ export async function listUnclassifiedTasks(db: SQLiteDatabase): Promise<Task[]>
     `SELECT * FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
        AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
-       AND ${WORK_ONLY}
+       AND ${WORK_ONLY} AND (assignee IS NULL OR TRIM(assignee) = '')
      ORDER BY status = 'done', updated_at DESC`
   );
   return rows;
@@ -174,7 +174,7 @@ export async function countUnclassifiedTasks(db: SQLiteDatabase): Promise<number
     `SELECT COUNT(*) AS n FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
        AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
-       AND ${WORK_ONLY}`
+       AND ${WORK_ONLY} AND (assignee IS NULL OR TRIM(assignee) = '')`
   );
   return row?.n ?? 0;
 }
