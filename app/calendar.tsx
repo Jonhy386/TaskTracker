@@ -3,17 +3,19 @@
 // same grid. Meetings sit at their times; planned tasks fill the free time
 // from 09:00 (see lib/timeline.ts). Uses the saved plan, or a preview with
 // the default rules when the week has none.
+// The past shows what really happened: time logged sits at its real times
+// (past days, and today up to now). Today's plan fills the rest from now on.
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatDateDMY, formatHours } from '../lib/format';
 import { planWeek, withRemainingHours, type PlanDay } from '../lib/planner';
-import { listProjects, listTasks } from '../lib/queries';
+import { listProjects, listSessionsOverlapping, listTasks } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import { dayTimes, formatMin, hourRange, layoutDay, type DayTimes, type TimeBlock } from '../lib/timeline';
-import type { Project, Task } from '../lib/types';
+import type { Project, Task, TimeSession } from '../lib/types';
 import { useSession } from '../lib/useSession';
 import { loadDefaultRules, loadPlannedElsewhere, loadWeekPlan } from '../lib/weekPlans';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
@@ -26,6 +28,36 @@ const WEEK_PX = 44; // px per hour, week view
 const AXIS = 40;
 
 type Mode = 'day' | 'week';
+
+/** A calendar block: planned, or time really logged. */
+type CalBlock = TimeBlock & { logged?: boolean; project_id?: string; sessionId?: string };
+
+/** Logged time on one day, as blocks at their real times (clipped to the day). */
+function loggedBlocks(sessions: TimeSession[], date: string, nowMs: number): CalBlock[] {
+  const dayStart = fromDateKey(date).getTime();
+  const dayEnd = dayStart + 24 * 3600e3;
+  const out: CalBlock[] = [];
+  for (const s of sessions) {
+    const a = Math.max(new Date(s.start_time).getTime(), dayStart);
+    const b = Math.min(s.end_time ? new Date(s.end_time).getTime() : nowMs, dayEnd);
+    if (b - a < 60e3) continue;
+    out.push({
+      task_id: s.task_id ?? '',
+      project_id: s.project_id,
+      sessionId: s.id,
+      start: (a - dayStart) / 60e3,
+      end: (b - dayStart) / 60e3,
+      meeting: false,
+      excluded: false,
+      continued: false,
+      logged: true,
+    });
+  }
+  return out.sort((x, y) => x.start - y.start);
+}
+
+const blockHours = (blocks: CalBlock[]) => blocks.reduce((sum, b) => sum + (b.end - b.start) / 60, 0);
+const roundHours = (h: number) => Math.round(h * 4) / 4;
 
 export default function CalendarScreen() {
   const db = useSQLiteContext();
@@ -47,21 +79,26 @@ export default function CalendarScreen() {
   const [saved, setSaved] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [sessions, setSessions] = useState<TimeSession[]>([]);
   const [times, setTimes] = useState<DayTimes>(() => dayTimes(getCachedWorkSettings()));
 
   const weekKey = toDateKey(monday);
 
   const reload = useCallback(async () => {
     if (!userId) return;
-    const [taskRows, projectRows, settings, plan, rules] = await Promise.all([
+    const weekEnd = new Date(monday);
+    weekEnd.setDate(weekEnd.getDate() + 7);
+    const [taskRows, projectRows, settings, plan, rules, sessionRows] = await Promise.all([
       listTasks(db),
       listProjects(db),
       loadWorkSettings(userId),
       loadWeekPlan(userId, weekKey),
       loadDefaultRules(userId),
+      listSessionsOverlapping(db, monday.toISOString(), weekEnd.toISOString()),
     ]);
     setTasks(taskRows);
     setProjects(projectRows);
+    setSessions(sessionRows.filter((s) => !s.paused || s.end_time));
     setTimes(dayTimes(settings));
     if (plan) {
       // Hours left, not the hours planned when the plan was saved.
@@ -85,16 +122,35 @@ export default function CalendarScreen() {
   const taskMap = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const projectMap = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
 
+  const nowMs = Date.now();
+  const nowMin = (() => {
+    const n = new Date(nowMs);
+    return n.getHours() * 60 + n.getMinutes();
+  })();
+  const logged = new Map((days ?? []).map((d) => [d.date, d.date <= todayKey ? loggedBlocks(sessions, d.date, nowMs) : []]));
+
   // Weekends only when something is on them.
   const shownDays = (days ?? []).filter((d) => {
     const wd = fromDateKey(d.date).getDay();
-    return (wd !== 0 && wd !== 6) || d.items.length > 0;
+    return (wd !== 0 && wd !== 6) || d.items.length > 0 || (logged.get(d.date)?.length ?? 0) > 0;
   });
-  const layouts = new Map(shownDays.map((d) => [
-      d.date,
-      // Cancelled tasks can linger in an older saved plan: leave them out.
-      layoutDay({ ...d, items: d.items.filter((i) => taskMap.get(i.task_id)?.status !== 'cancelled') }, taskMap, times),
-    ]));
+
+  function blocksFor(d: PlanDay): CalBlock[] {
+    const done = logged.get(d.date) ?? [];
+    // Past days: only what was logged.
+    if (d.date < todayKey) return done;
+    // Cancelled tasks can linger in an older saved plan: leave them out.
+    const day = { ...d, items: d.items.filter((i) => taskMap.get(i.task_id)?.status !== 'cancelled') };
+    if (d.date > todayKey) return layoutDay(day, taskMap, times);
+    // Today: logged time up to now, then the plan from now on.
+    const from = Math.max(times.dayStart, Math.ceil(nowMin / 5) * 5);
+    const planned = layoutDay(day, taskMap, { ...times, dayStart: from }).filter(
+      (b) => b.end > nowMin && !(b.meeting && done.some((l) => l.task_id === b.task_id))
+    );
+    return [...done, ...planned].sort((a, b) => a.start - b.start);
+  }
+  const layouts = new Map(shownDays.map((d) => [d.date, blocksFor(d)]));
+  const weekIsPast = shownDays.length > 0 && shownDays.every((d) => d.date < todayKey);
 
   function shiftWeek(n: number) {
     const next = new Date(monday);
@@ -107,7 +163,7 @@ export default function CalendarScreen() {
 
   const selectedDay = shownDays.find((d) => d.date === selected) ?? shownDays[0];
 
-  function renderBlock(b: TimeBlock, from: number, px: number, compact: boolean, key: string) {
+  function renderBlock(b: CalBlock, from: number, px: number, compact: boolean, key: string) {
     if (b.lunch) {
       const top = ((b.start - from) / 60) * px;
       const height = ((b.end - b.start) / 60) * px - 2;
@@ -117,29 +173,42 @@ export default function CalendarScreen() {
         </View>
       );
     }
-    const task = taskMap.get(b.task_id);
-    const color = (task && projectMap.get(task.project_id)?.color) || '#999';
+    const task = b.task_id ? taskMap.get(b.task_id) : undefined;
+    const project = projectMap.get(b.project_id ?? task?.project_id ?? '');
+    // Logged personal time fills the day but stays anonymous.
+    const masked = b.logged && project?.kind === 'personal';
+    const color = (!masked && project?.color) || '#999';
     const done = task?.status === 'done' || task?.status === 'cancelled';
+    const isMeeting = b.meeting || (b.logged && task?.task_type === 'meeting');
     const top = ((b.start - from) / 60) * px;
     const height = Math.max(((b.end - b.start) / 60) * px - 2, compact ? 10 : 16);
     const roomy = height >= (compact ? 26 : 36);
     const tiny = compact || height < 28;
+    const title = masked ? 'Personal' : task?.title ?? (b.logged ? project?.name ?? '…' : '…');
     return (
       <Pressable
         key={key}
-        onPress={() => task && router.push(`/task/${task.id}`)}
+        disabled={masked}
+        onPress={() =>
+          task ? router.push(`/task/${task.id}`) : b.sessionId && router.push({ pathname: '/edit-session', params: { sessionId: b.sessionId } })
+        }
         style={[
           styles.block,
           { top, height, borderLeftColor: color },
-          b.meeting ? styles.meetingBlock : { backgroundColor: color + '33' },
+          b.logged
+            ? { backgroundColor: color + (masked ? '33' : '66') }
+            : b.meeting
+              ? styles.meetingBlock
+              : [styles.plannedBlock, { backgroundColor: color + '22', borderColor: color + '88', borderLeftColor: color }],
           tiny && { paddingVertical: 0 },
-          (b.excluded || done) && { opacity: 0.4 },
+          !b.logged && (b.excluded || done) && { opacity: 0.4 },
         ]}
       >
-        <Text style={[tiny ? styles.blockTextSm : styles.blockText, !compact && tiny && { fontSize: 12, lineHeight: 14, fontWeight: '600' }, done && styles.strike]} numberOfLines={roomy ? 2 : 1}>
-          {b.meeting ? '🗓 ' : ''}
+        <Text style={[tiny ? styles.blockTextSm : styles.blockText, !compact && tiny && { fontSize: 12, lineHeight: 14, fontWeight: '600' }, !b.logged && done && styles.strike]} numberOfLines={roomy ? 2 : 1}>
+          {b.logged && done ? '✓ ' : ''}
+          {isMeeting ? '🗓 ' : ''}
           {b.continued ? '↳ ' : ''}
-          {task?.title ?? '…'}
+          {title}
         </Text>
         {roomy && !compact && (
           <Text style={styles.blockTime}>
@@ -174,7 +243,11 @@ export default function CalendarScreen() {
   function renderDay(d: PlanDay) {
     const blocks = layouts.get(d.date) ?? [];
     if (blocks.length === 0) {
-      return <Text style={styles.empty}>{d.reason && d.reason !== 'Past' ? d.reason : 'Nothing planned.'}</Text>;
+      return (
+        <Text style={styles.empty}>
+          {d.reason && d.reason !== 'Past' ? d.reason : d.date < todayKey ? 'Nothing logged.' : 'Nothing planned.'}
+        </Text>
+      );
     }
     const { from, to } = hourRange(blocks, d.capacity, times);
     const height = ((to - from) / 60) * dayPx;
@@ -200,6 +273,7 @@ export default function CalendarScreen() {
           {shownDays.map((d) => {
             const date = fromDateKey(d.date);
             const off = d.capacity === 0 && d.reason && d.reason !== 'Past';
+            const hours = roundHours(blockHours(logged.get(d.date) ?? []));
             return (
               <Pressable
                 key={d.date}
@@ -211,7 +285,11 @@ export default function CalendarScreen() {
               >
                 <Text style={[styles.weekDay, d.date === todayKey && styles.todayText]}>{WEEKDAY[date.getDay()]}</Text>
                 <Text style={[styles.weekDate, d.date === todayKey && styles.todayText]}>{date.getDate()}</Text>
-                {off ? <Text style={styles.weekOff}>off</Text> : null}
+                {off ? (
+                  <Text style={styles.weekOff}>off</Text>
+                ) : d.date <= todayKey && hours > 0 ? (
+                  <Text style={styles.weekLogged}>{formatHours(hours)}</Text>
+                ) : null}
               </Pressable>
             );
           })}
@@ -260,12 +338,13 @@ export default function CalendarScreen() {
         ))}
       </View>
 
-      <Pressable onPress={() => router.push('/plan-week')}>
-        <Text style={styles.status}>
-          {saved ? '✓ Saved plan' : 'Preview — no plan saved for this week'} ·{' '}
-          <Text style={styles.link}>Plan my week ›</Text>
-        </Text>
-      </Pressable>
+      {!weekIsPast && (
+        <Pressable onPress={() => router.push('/plan-week')}>
+          <Text style={styles.status}>
+            {saved ? '✓ Saved plan' : 'Not saved'} · <Text style={styles.link}>Plan my week ›</Text>
+          </Text>
+        </Pressable>
+      )}
       </View>
 
       {!days ? (
@@ -289,19 +368,17 @@ export default function CalendarScreen() {
           {selectedDay && (
             <>
               <Text style={styles.dayMeta}>
-                {selectedDay.capacity > 0
-                  ? `${formatHours(usedHours(selectedDay))} planned of ${formatHours(selectedDay.capacity)}`
-                  : selectedDay.reason}
+                {selectedDay.date < todayKey
+                  ? `${formatHours(roundHours(blockHours(logged.get(selectedDay.date) ?? [])))} logged`
+                  : selectedDay.capacity > 0
+                    ? `${formatHours(usedHours(selectedDay))} planned of ${formatHours(selectedDay.capacity)}`
+                    : selectedDay.reason}
               </Text>
               {renderDay(selectedDay)}
             </>
           )}
         </>
       )}
-      <Text style={styles.footnote}>
-        Meetings are at their times. Tasks fill the free time from the start of your day (Settings → Schedule),
-        around lunch, in plan order — a guide, not appointments.
-      </Text>
     </ScrollView>
   );
 }
@@ -367,6 +444,7 @@ function createStyles(c: ThemeColors) {
     weekLanes: { position: 'absolute', top: 0, bottom: 0, right: 0, flexDirection: 'row', gap: 3 },
     weekLane: { flex: 1, position: 'relative' },
     offLane: { backgroundColor: c.surfaceAlt, opacity: 0.5, borderRadius: 6 },
-    footnote: { fontSize: 12, color: c.textMuted, marginTop: 20 },
+    weekLogged: { fontSize: 10, color: c.textSecondary, fontWeight: '600' },
+    plannedBlock: { borderWidth: 1, borderStyle: 'dashed', borderLeftWidth: 3 },
   });
 }
