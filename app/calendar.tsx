@@ -18,6 +18,7 @@ import { dayTimes, formatMin, hourRange, layoutDay, type DayTimes, type TimeBloc
 import type { Project, Task, TimeSession } from '../lib/types';
 import { useSession } from '../lib/useSession';
 import { loadDefaultRules, loadPlannedElsewhere, loadWeekPlan } from '../lib/weekPlans';
+import { unlockedForWeek } from '../lib/dependencies';
 import { fromDateKey, startOfWeek, toDateKey } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 import { useIsDesktop } from '../lib/useDesktop';
@@ -106,7 +107,8 @@ export default function CalendarScreen() {
       setSaved(true);
     } else {
       const plannedElsewhere = await loadPlannedElsewhere(userId, weekKey, toDateKey(startOfWeek(new Date())));
-      const draft = planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules, plannedElsewhere });
+      const unlocked = await unlockedForWeek(db, userId, weekKey, toDateKey(startOfWeek(new Date())));
+      const draft = planWeek({ tasks: taskRows, projects: projectRows, settings, weekStart: monday, rules, plannedElsewhere, unlocked });
       setDays(draft.days);
       setSaved(false);
     }

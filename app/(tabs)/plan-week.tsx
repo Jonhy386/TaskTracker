@@ -21,6 +21,7 @@ import {
   type WeekPlan,
 } from '../../lib/planner';
 import { listProjects, listTasks } from '../../lib/queries';
+import { unlockedForWeek } from '../../lib/dependencies';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
@@ -175,9 +176,10 @@ export default function PlanWeekScreen() {
 
   async function generate(nextExcluded: string[] = excluded, nextMoves: PlanMoves = moves, autoSave = false) {
     if (!userId) return;
-    const [settings, plannedElsewhere] = await Promise.all([
+    const [settings, plannedElsewhere, unlocked] = await Promise.all([
       loadWorkSettings(userId),
       loadPlannedElsewhere(userId, toDateKey(monday), toDateKey(startOfWeek(new Date()))),
+      unlockedForWeek(db, userId, toDateKey(monday), toDateKey(startOfWeek(new Date()))),
     ]);
     const [taskRows, projectRows] = await Promise.all([listTasks(db), listProjects(db)]);
     setElsewhere(plannedElsewhere);
@@ -193,6 +195,7 @@ export default function PlanWeekScreen() {
       excluded: nextExcluded,
       moves: nextMoves,
       plannedElsewhere,
+      unlocked,
     });
     if (!autoSave) {
       setShown({ kind: 'draft', plan });
