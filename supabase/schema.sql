@@ -260,3 +260,7 @@ alter table tasks add column if not exists revised_estimate_hours numeric;
 -- See migrations/2026-12-others-tasks.sql: tasks.assignee (someone else does it;
 -- null = me). Reminders only: widget_now() skips them.
 alter table tasks add column if not exists assignee text;
+
+-- See migrations/2026-12-task-dependencies.sql: tasks.waits_for (ids of the tasks
+-- this one waits for; locked out of Today / Plan my week until they are done).
+alter table tasks add column if not exists waits_for text;

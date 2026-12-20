@@ -26,7 +26,7 @@ import {
 } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
 import { PhasePicker, phasePath } from '../components/PhasePicker';
-import { createTask, listOthersTasks, listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
+import { createTask, listOthersTasks, listProjects, listTasks, updateProject, updateTask, waitsForIds } from '../lib/queries';
 import { AssigneeChip, OthersSection } from '../components/OthersTasks';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
@@ -38,6 +38,8 @@ import { currentEstimate } from '../lib/estimate';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** Task due date, small: '23/Dec'. */
+const dueLabel = (k: string) => `${Number(k.slice(8, 10))}/${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const shortDate = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
 
@@ -258,6 +260,8 @@ export default function ProjectPlansScreen() {
   const weights = phaseWeights(projectPhases);
 
   // One phase card, with its sub-phases nested inside (any depth).
+  // Mine and someone else's, for "waits for" labels and lock state.
+  const allById = new Map([...tasks, ...othersTasks].map((t) => [t.id, t]));
   function renderPhase(s: PhaseStatus, depth: number): ReactNode {
     const id = s.phase.id;
     const subs = childrenOf(id);
@@ -275,8 +279,10 @@ export default function ProjectPlansScreen() {
         linked={tasks
           .filter((t) => t.phase_id === id && t.status !== 'cancelled' && !isMeeting(t))
           .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)))}
-        others={othersTasks.filter((t) => t.phase_id === id)}
         candidates={tasks.filter((t) => t.project_id === project!.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== id)}
+        others={othersTasks.filter((t) => t.phase_id === id)}
+        taskById={allById}
+        onSetWaits={(taskId, ids) => run(() => updateTask(db, taskId, { waits_for: ids.length ? ids.join(',') : null }))}
         styles={styles}
         c={c}
         onOpenTask={(tid) => router.push(`/task/${tid}`)}
@@ -747,9 +753,11 @@ function PhaseCard(props: {
   expanded: boolean;
   onToggle: () => void;
   linked: Task[];
-  /** Someone else's open tasks in this phase: shown with their name chip, never counted. */
-  others: Task[];
   candidates: Task[];
+  /** Someone else's open tasks in this phase: shown with their name chip, never counted; can be waited for. */
+  others: Task[];
+  taskById: Map<string, Task>;
+  onSetWaits: (taskId: string, ids: string[]) => void;
   styles: Styles;
   c: ThemeColors;
   onOpenTask: (id: string) => void;
@@ -764,6 +772,7 @@ function PhaseCard(props: {
   const lv = LEVEL[s.level];
   const [name, setName] = useState(phase.name);
   const [linking, setLinking] = useState(false);
+  const [pickingFor, setPickingFor] = useState<string | null>(null);
   const [addingSub, setAddingSub] = useState(false);
   // Setup (sub-phases, %, name, week, finish, delete) sits behind ✎ Edit; daily view = tasks.
   const [editing, setEditing] = useState(false);
@@ -859,33 +868,85 @@ function PhaseCard(props: {
         <View style={{ marginTop: 10 }}>
           {fitLine && <Text style={styles.fit}>{fitLine}</Text>}
           {props.children}
-          {props.linked.map((t) => (
-            <View key={t.id} style={styles.taskRow}>
-              <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={[styles.check, !isOpen(t) && styles.checkOn]}>
-                {!isOpen(t) && <Text style={styles.checkMark}>✓</Text>}
-              </Pressable>
-              <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
-                <Text style={[styles.taskTitle, !isOpen(t) && styles.doneText]} numberOfLines={1}>
-                  {t.title}
-                </Text>
-              </Pressable>
-              {isOpen(t) && currentEstimate(t) != null && <Text style={styles.meta}>{fmtH(currentEstimate(t)!)}</Text>}
-              <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)} accessibilityLabel="Take out of this phase">
-                <Text style={styles.remove}>✕</Text>
-              </Pressable>
-            </View>
-          ))}
-          {props.others.map((t) => (
-            <View key={t.id} style={styles.taskRow}>
-              <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={styles.check} />
-              <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
-                <Text style={[styles.taskTitle, { color: c.textSecondary }]} numberOfLines={1}>
-                  {t.title}
-                </Text>
-              </Pressable>
-              <AssigneeChip name={t.assignee ?? ''} />
-            </View>
-          ))}
+          {[...props.linked, ...props.others.filter(isOpen)].map((t) => {
+            const theirs = !!t.assignee?.trim();
+            const waits = waitsForIds(t)
+              .map((x) => props.taskById.get(x))
+              .filter((x): x is Task => !!x);
+            const openWaits = waits.filter(isOpen);
+            const locked = isOpen(t) && openWaits.length > 0;
+            const picking = pickingFor === t.id;
+            // What it can wait for: the other tasks in this phase (mine or someone else's).
+            const choices = [...props.linked, ...props.others].filter((x) => x.id !== t.id && (isOpen(x) || waits.some((w) => w.id === x.id)));
+            return (
+              <View key={t.id}>
+                <View style={styles.taskRow}>
+                  <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={[styles.check, !isOpen(t) && styles.checkOn]}>
+                    {!isOpen(t) && <Text style={styles.checkMark}>✓</Text>}
+                  </Pressable>
+                  <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
+                    <Text style={[styles.taskTitle, !isOpen(t) && styles.doneText, theirs && { color: c.textSecondary }, locked && { color: c.textMuted }]} numberOfLines={1}>
+                      {locked ? '🔒 ' : ''}
+                      {t.title}
+                    </Text>
+                    {locked && (
+                      <Text style={styles.waitLine} numberOfLines={1}>
+                        ⛓ {openWaits.map((w) => w.title).join(' · ')}
+                      </Text>
+                    )}
+                  </Pressable>
+                  {!!t.due_date && isOpen(t) && (
+                    <Text style={[styles.dueTag, t.due_date < props.today && styles.dueLate]}>{dueLabel(t.due_date)}</Text>
+                  )}
+                  {theirs ? (
+                    <AssigneeChip name={t.assignee ?? ''} />
+                  ) : (
+                    <>
+                      {isOpen(t) && !locked && currentEstimate(t) != null && <Text style={styles.meta}>{fmtH(currentEstimate(t)!)}</Text>}
+                      {isOpen(t) && choices.length > 0 && (
+                        <Pressable
+                          hitSlop={8}
+                          onPress={() => setPickingFor(picking ? null : t.id)}
+                          style={[styles.chainBtn, (picking || waits.length > 0) && styles.chainBtnOn]}
+                          accessibilityLabel="Waits for"
+                        >
+                          <Text style={[styles.chainText, (picking || waits.length > 0) && styles.chipOnText]}>⛓</Text>
+                        </Pressable>
+                      )}
+                      <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)} accessibilityLabel="Take out of this phase">
+                        <Text style={styles.remove}>✕</Text>
+                      </Pressable>
+                    </>
+                  )}
+                </View>
+                {picking && (
+                  <View style={styles.waitPicker}>
+                    <Text style={styles.waitPickerLabel}>⛓ waits for</Text>
+                    <View style={styles.waitChips}>
+                      {choices.map((x) => {
+                        const on = waits.some((w) => w.id === x.id);
+                        return (
+                          <Pressable
+                            key={x.id}
+                            style={[styles.chip, on && styles.chipOn]}
+                            onPress={() => {
+                              const ids = waitsForIds(t).filter((id) => props.taskById.has(id));
+                              props.onSetWaits(t.id, on ? ids.filter((id) => id !== x.id) : [...ids, x.id]);
+                            }}
+                          >
+                            <Text style={[styles.chipText, on && styles.chipOnText]} numberOfLines={1}>
+                              {x.assignee?.trim() ? '👤 ' : ''}
+                              {x.title}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+              </View>
+            );
+          })}
 
           {linking ? (
             <View style={{ marginTop: 6 }}>
@@ -1074,6 +1135,15 @@ function createStyles(c: ThemeColors) {
     checkOn: { backgroundColor: '#059669', borderColor: '#059669' },
     checkMark: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
     remove: { fontSize: 14, color: c.textMuted, paddingHorizontal: 2 },
+    dueTag: { fontSize: 11, color: c.textMuted },
+    dueLate: { color: c.danger, fontWeight: '600' },
+    waitLine: { fontSize: 12, color: c.warning, marginTop: 2 },
+    chainBtn: { width: 28, height: 28, borderRadius: 14, borderWidth: 1, borderColor: c.border, alignItems: 'center', justifyContent: 'center' },
+    chainBtnOn: { backgroundColor: '#059669', borderColor: '#059669' },
+    chainText: { fontSize: 13, color: c.text },
+    waitPicker: { marginLeft: 32, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: c.surfaceAlt },
+    waitPickerLabel: { fontSize: 12, fontWeight: '600', color: c.textMuted, marginBottom: 6 },
+    waitChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
 
     divider: { height: StyleSheet.hairlineWidth, backgroundColor: c.border, marginVertical: 12 },
     actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 8 },

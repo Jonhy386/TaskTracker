@@ -45,6 +45,10 @@ export interface Task {
   revised_estimate_hours?: number | null;
   /** Someone else does it (their name); null = me. Shown as a reminder only: never planned, timed or estimated. */
   assignee?: string | null;
+  /** Ids of the tasks this one waits for (comma-separated, same project); set in Project plans. */
+  waits_for?: string | null;
+  /** Computed when read (lib/queries TASK_COLS): 1 while any task it waits for is still open. */
+  blocked?: number | boolean;
   /** Monday ('YYYY-MM-DD') of the week this task must be planned in, or null. */
   pinned_week: string | null;
   task_type: TaskType;

@@ -91,7 +91,9 @@ export function TodayDesktop() {
     const saved = session ? await loadWeekPlan(session.user.id, monday) : getCachedWeekPlan(monday);
     // Hours left, not the hours planned when the plan was saved.
     const plan = saved ? withRemainingHours(saved, all) : null;
-    setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting) : null);
+    // Waits for another task that isn't done yet: hidden until it unlocks.
+    const blocked = new Set(all.filter((t) => t.blocked).map((t) => t.id));
+    setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null);
   }, [db, session]);
 
   useRemoteRefresh(reload);
@@ -112,7 +114,7 @@ export function TodayDesktop() {
     .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
   const meetings = allMeetings.filter(shown);
   const plannedIds = new Set((planned ?? []).map((i) => i.task_id));
-  const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting');
+  const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting' && !t.blocked);
   const open = allOpen.filter(shown);
   const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id));
   const overdue = open

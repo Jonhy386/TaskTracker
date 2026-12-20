@@ -20,7 +20,7 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
 }
 
 async function migrateVersions(db: SQLiteDatabase) {
-  const DATABASE_VERSION = 22;
+  const DATABASE_VERSION = 23;
   const row = await db.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
   let currentVersion = row?.user_version ?? 0;
   if (currentVersion >= DATABASE_VERSION) {
@@ -287,6 +287,12 @@ async function migrateVersions(db: SQLiteDatabase) {
     // Tasks done by someone else (reminder only, no time).
     await db.execAsync(`ALTER TABLE tasks ADD COLUMN assignee TEXT;`)
     currentVersion = 22;
+  }
+
+  if (currentVersion === 22) {
+    // Task dependencies: ids of the tasks this one waits for (comma-separated).
+    await db.execAsync(`ALTER TABLE tasks ADD COLUMN waits_for TEXT;`);
+    currentVersion = 23;
   }
 
   await db.execAsync(`PRAGMA user_version = ${DATABASE_VERSION}`);

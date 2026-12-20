@@ -193,6 +193,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         category: row.category ?? null,
         phase_id: row.phase_id ?? null,
         assignee: row.assignee?.trim() || null,
+        waits_for: row.waits_for?.trim() || null,
       };
     case 'ideas':
       return {
@@ -243,8 +244,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
           (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week, task_type, start_time, end_time, repeat_days, start_date, lead_days, done_dates,
-           checklist, waiting_on, waiting_until, needs_minutes, prep_hours, linked_meeting_id, link_kind, category, moved_dates, phase_id, revised_estimate_hours, assignee)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           checklist, waiting_on, waiting_until, needs_minutes, prep_hours, linked_meeting_id, link_kind, category, moved_dates, phase_id, revised_estimate_hours, assignee, waits_for)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -275,7 +276,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.moved_dates ?? null,
         row.phase_id ?? null,
         row.revised_estimate_hours == null ? null : Number(row.revised_estimate_hours),
-        row.assignee ?? null
+        row.assignee ?? null,
+        row.waits_for ?? null
       );
       return;
     case 'ideas':
