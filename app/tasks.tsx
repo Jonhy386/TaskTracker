@@ -30,6 +30,7 @@ import {
   listTasks,
   markOccurrenceDone,
   markTaskDone,
+  startTimer,
   stopTimer,
 } from "../lib/queries";
 import { useThemeColors, type ThemeColors } from "../lib/theme";
@@ -338,7 +339,22 @@ function TasksMobile() {
                     />
                   </View>
                 ) : (
-                  <StatusBadge status={item.status} />
+                  <>
+                    <StatusBadge status={item.status} />
+                    {canComplete && item.task_type !== "meeting" && (
+                      <Pressable
+                        hitSlop={8}
+                        style={styles.playButton}
+                        onPress={async () => {
+                          hapticImpact();
+                          await startTimer(db, item.id);
+                          reload();
+                        }}
+                      >
+                        <Text style={styles.playText}>▶</Text>
+                      </Pressable>
+                    )}
+                  </>
                 )}
               </Pressable>
             </SwipeableRow>
@@ -528,6 +544,16 @@ function createStyles(c: ThemeColors) {
     taskTitle: { fontSize: 16, fontWeight: "600", color: c.text },
     taskMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
     runningBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
+    playButton: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: c.surfaceAlt,
+      alignItems: "center",
+      justifyContent: "center",
+      marginLeft: 8,
+    },
+    playText: { color: c.link, fontSize: 14 },
     runningDot: { color: "#E11D48", fontSize: 10 },
     runningText: { fontSize: 13, fontWeight: "600", color: "#E11D48" },
     statusBadge: {

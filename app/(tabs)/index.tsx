@@ -45,8 +45,10 @@ export default function TodayScreen() {
 
 const isFinished = (t: Task) => t.status === 'done' || t.status === 'cancelled';
 
-// Phone Today: kept deliberately simple. What's running now, and one
-// "Up next" list (today's meetings, then planned and due tasks) with ▶ to start.
+// Phone Today: built for a 2-second start. What's running now, a row of
+// project buttons (one tap = time on that project, no task), today's list
+// (meetings, planned and due tasks) and the rest of this week's plan, each
+// with ▶. Any other task: 🔍 search (nothing listed until you type) or Tasks.
 function TodayMobile() {
   const db = useSQLiteContext();
   const router = useRouter();
@@ -66,6 +68,7 @@ function TodayMobile() {
   const [hasPlan, setHasPlan] = useState(true);
   const [doneCount, setDoneCount] = useState(0);
   const [allChase, setChase] = useState<Task[]>([]);
+  const [allWeek, setWeek] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
@@ -116,6 +119,17 @@ function TodayMobile() {
         effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === todayKey
     );
     setPlannedHours(hours);
+    // Rest of this week's plan (other days, incl. slipped ones), one row per task.
+    const weekIds = new Set<string>();
+    for (const d of plan?.days ?? []) {
+      if (d.date === todayKey) continue;
+      for (const i of d.items) if (!i.meeting && !i.occurrence && !hours.has(i.task_id)) weekIds.add(i.task_id);
+    }
+    setWeek(
+      [...weekIds]
+        .map((id) => byId.get(id))
+        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !due.some((d) => d.id === t.id))
+    );
     // Done = finished task, or every occurrence of a repeating task planned today ticked done.
     const doneToday = (t: Task) =>
       isFinished(t) || items.filter((i) => i.task_id === t.id).every((i) => occurrenceDone(t, i.occurrence));
@@ -143,7 +157,10 @@ function TodayMobile() {
   const meetings = keep(allMeetings);
   const upNext = keep(allUpNext);
   const chase = keep(allChase);
-  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allChase].filter(isPersonal).length;
+  const week = keep(allWeek);
+  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allWeek, ...allChase].filter(isPersonal).length;
+  // One-tap project buttons: open work projects.
+  const quickProjects = projects.filter((p) => !p.is_closed && p.kind === 'work');
 
   async function openPicker() {
     const all = await listTasks(db);
@@ -181,13 +198,50 @@ function TodayMobile() {
     (t.status === 'in_progress' ? 0 : 2) +
     (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
   const q = pickSearch.trim().toLowerCase();
-  // Pick a task: work tasks only.
-  const pickList = openTasks
-    .filter((t) => t.id !== running?.task_id && (!q || t.title.toLowerCase().includes(q)) && !isPersonal(t))
-    .sort((a, b) => pickRank(a) - pickRank(b))
-    .slice(0, 8);
+  // Search: nothing listed until you type; work tasks unless personal is shown.
+  const pickList = !q
+    ? []
+    : openTasks
+        .filter(
+          (t) =>
+            t.id !== running?.task_id &&
+            t.task_type !== 'meeting' &&
+            ((projectById.get(t.project_id)?.name ?? '') + ' ' + t.title).toLowerCase().includes(q) &&
+            (showPersonal || !isPersonal(t))
+        )
+        .sort((a, b) => pickRank(a) - pickRank(b))
+        .slice(0, 6);
 
   const nothingLeft = meetings.length === 0 && upNext.length === 0;
+  const runningProject = running && !running.task_id ? running.project_id : null;
+
+  const taskRow = (task: Task, meta: string) => {
+    const project = projectById.get(task.project_id);
+    const isRunning = running?.task_id === task.id;
+    return (
+      <Pressable key={task.id} style={styles.row} onPress={() => router.push(`/task/${task.id}`)}>
+        <View style={styles.timeCol}>
+          <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+        </View>
+        <View style={styles.rowInfo}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {task.title}
+          </Text>
+          <Text style={styles.rowMeta} numberOfLines={1}>
+            {project?.name ?? ''}
+            {meta}
+          </Text>
+        </View>
+        {isRunning ? (
+          <Text style={styles.runningTag}>Running</Text>
+        ) : (
+          <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(task.id)}>
+            <Text style={styles.playText}>▶</Text>
+          </Pressable>
+        )}
+      </Pressable>
+    );
+  };
 
   return (
     <View style={styles.flex}>
@@ -203,13 +257,6 @@ function TodayMobile() {
                 <ElapsedTime startTime={running.start_time} style={styles.nowTime} />
               </View>
               <View style={styles.nowButtons}>
-                {/* Switch: pick another task; this one pauses and comes back on Stop. */}
-                <Pressable
-                  style={[styles.ghostButton, picking && styles.ghostButtonOn]}
-                  onPress={() => (picking ? setPicking(false) : openPicker())}
-                >
-                  <Text style={styles.ghostButtonText}>{picking ? 'Cancel' : 'Switch'}</Text>
-                </Pressable>
                 <Pressable
                   style={styles.ghostButton}
                   onPress={async () => {
@@ -231,68 +278,33 @@ function TodayMobile() {
                 <Text style={styles.nowLabel}>Now</Text>
                 <Text style={styles.nowIdle}>Nothing running</Text>
               </View>
-              <Pressable
-                style={[styles.startButton, picking && styles.ghostButtonOn]}
-                onPress={() => (picking ? setPicking(false) : openPicker())}
-              >
-                <Text style={[styles.startButtonText, picking && { color: c.text }]}>
-                  {picking ? 'Cancel' : 'Pick a task'}
-                </Text>
-              </Pressable>
             </>
           )}
         </View>
 
-        {picking && (
-          <View style={styles.picker}>
-            <TextInput
-              style={styles.pickerSearch}
-              placeholder="Search tasks…"
-              placeholderTextColor={c.textMuted}
-              value={pickSearch}
-              onChangeText={setPickSearch}
-              autoFocus
-            />
-            {pickList.length === 0 ? (
-              <Text style={styles.emptyText}>No open tasks match.</Text>
-            ) : (
-              pickList.map((t) => {
-                const project = projectById.get(t.project_id);
-                return (
-                  <Pressable key={t.id} style={styles.pickerRow} onPress={() => handleStartTask(t.id)}>
-                    <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
-                    <View style={styles.rowInfo}>
-                      <Text style={styles.pickerTitle} numberOfLines={1}>
-                        {t.title}
-                      </Text>
-                      <Text style={styles.rowMeta}>
-                        {project?.name ?? ''}
-                        {upNextIds.has(t.id) ? ' · today' : t.status === 'in_progress' ? ' · in progress' : ''}
-                      </Text>
-                    </View>
-                    <Text style={styles.pickerPlay}>▶</Text>
-                  </Pressable>
-                );
-              })
-            )}
-            <Text style={[styles.rowMeta, { marginTop: 8 }]}>Or time a whole project:</Text>
-            <View style={styles.pickerChips}>
-              {projects
-                .filter((p) => !p.is_closed && p.kind !== 'personal')
-                .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
-                .map((p) => (
-                  <Pressable key={p.id} style={styles.pickerChip} onPress={() => handleStartProject(p.id)}>
-                    <View style={[styles.colorDot, { backgroundColor: p.color }]} />
-                    <Text style={styles.pickerChipText}>{p.name}</Text>
-                  </Pressable>
-                ))}
-            </View>
-          </View>
-        )}
-
         {paused.length > 0 && (
           <View style={styles.pausedCard}>
             <PausedTimers paused={paused} hasRunning={!!running} onChange={reload} />
+          </View>
+        )}
+
+        {quickProjects.length > 0 && (
+          <View style={styles.chipRow}>
+            {quickProjects.map((p) => {
+              const on = runningProject === p.id;
+              return (
+                <Pressable
+                  key={p.id}
+                  style={[styles.projectChip, { borderColor: p.color }, on && { backgroundColor: p.color }]}
+                  onPress={() => !on && handleStartProject(p.id)}
+                >
+                  <Text style={[styles.projectChipPlay, { color: on ? '#fff' : p.color }]}>{on ? '●' : '▶'}</Text>
+                  <Text style={[styles.projectChipText, on && { color: '#fff' }]} numberOfLines={1}>
+                    {p.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         )}
 
@@ -316,15 +328,57 @@ function TodayMobile() {
         )}
 
         <View style={styles.sectionTitleRow}>
-          <Text style={styles.sectionTitle}>Up next</Text>
-          <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
-            <Text style={styles.linkText}>Plan week ›</Text>
-          </Pressable>
+          <Text style={styles.sectionTitle}>Today</Text>
+          <View style={styles.headerActions}>
+            <Pressable
+              onPress={() => (picking ? setPicking(false) : openPicker())}
+              hitSlop={8}
+              style={[styles.searchButton, picking && styles.searchButtonOn]}
+            >
+              <Text style={styles.searchIcon}>{picking ? '✕' : '🔍'}</Text>
+            </Pressable>
+            <Pressable onPress={() => router.push('/plan-week')} hitSlop={8}>
+              <Text style={styles.linkText}>Plan week ›</Text>
+            </Pressable>
+          </View>
         </View>
+
+        {picking && (
+          <View style={styles.picker}>
+            <TextInput
+              style={styles.pickerSearch}
+              placeholder="🔍 Any task…"
+              placeholderTextColor={c.textMuted}
+              value={pickSearch}
+              onChangeText={setPickSearch}
+              autoFocus
+            />
+            {!!q && pickList.length === 0 && <Text style={styles.emptyText}>—</Text>}
+            {pickList.map((t) => {
+              const project = projectById.get(t.project_id);
+              return (
+                <Pressable key={t.id} style={styles.pickerRow} onPress={() => handleStartTask(t.id)}>
+                  <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
+                  <View style={styles.rowInfo}>
+                    <Text style={styles.pickerTitle} numberOfLines={1}>
+                      {t.title}
+                    </Text>
+                    <Text style={styles.rowMeta} numberOfLines={1}>
+                      {project?.name ?? ''}
+                    </Text>
+                  </View>
+                  <View style={styles.playButton}>
+                    <Text style={styles.playText}>▶</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
 
         {nothingLeft ? (
           <Text style={styles.emptyText}>
-            {hasPlan ? 'Nothing left for today.' : 'No plan for this week yet. Use “Pick a task” to start anything.'}
+            {hasPlan ? '✓ Nothing left for today' : 'No plan this week'}
           </Text>
         ) : (
           <View style={styles.list}>
@@ -347,34 +401,17 @@ function TodayMobile() {
               );
             })}
             {upNext.map((task) => {
-              const project = projectById.get(task.project_id);
               const hours = plannedHours.get(task.id);
-              const isRunning = running?.task_id === task.id;
-              return (
-                <Pressable key={task.id} style={styles.row} onPress={() => router.push(`/task/${task.id}`)}>
-                  <View style={styles.timeCol}>
-                    <View style={[styles.colorDot, { backgroundColor: project?.color ?? '#999' }]} />
-                  </View>
-                  <View style={styles.rowInfo}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      {task.title}
-                    </Text>
-                    <Text style={styles.rowMeta} numberOfLines={1}>
-                      {project?.name ?? ''}
-                      {hours != null ? ` · ${formatHours(hours)}` : ' · due today'}
-                    </Text>
-                  </View>
-                  {isRunning ? (
-                    <Text style={styles.runningTag}>Running</Text>
-                  ) : (
-                    <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(task.id)}>
-                      <Text style={styles.playText}>▶</Text>
-                    </Pressable>
-                  )}
-                </Pressable>
-              );
+              return taskRow(task, hours != null ? ` · ${formatHours(hours)}` : ' · due today');
             })}
           </View>
+        )}
+
+        {week.length > 0 && (
+          <>
+            <Text style={[styles.sectionTitle, { marginTop: 4 }]}>This week</Text>
+            <View style={styles.list}>{week.map((t) => taskRow(t, ''))}</View>
+          </>
         )}
 
         <ShowPersonalToggle
@@ -434,6 +471,24 @@ function createStyles(c: ThemeColors) {
     stopButtonText: { color: '#fff', fontWeight: '600', fontSize: 13 },
     startButton: { backgroundColor: c.accent, borderRadius: 8, paddingHorizontal: 16, paddingVertical: 10 },
     startButtonText: { color: c.accentText, fontWeight: '600', fontSize: 14 },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+    searchButton: { width: 32, height: 32, borderRadius: 16, backgroundColor: c.surfaceAlt, alignItems: 'center', justifyContent: 'center' },
+    searchButtonOn: { backgroundColor: 'transparent', borderWidth: 1, borderColor: c.border },
+    searchIcon: { fontSize: 14, color: c.text },
+    chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    projectChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 20,
+      borderWidth: 1.5,
+      backgroundColor: c.surface,
+      maxWidth: 200,
+    },
+    projectChipPlay: { fontSize: 12, fontWeight: '700' },
+    projectChipText: { fontSize: 14, fontWeight: '600', color: c.text },
     pausedCard: { backgroundColor: c.surface, borderRadius: 12, padding: 12 },
     picker: { backgroundColor: c.surface, borderRadius: 12, padding: 12, gap: 6, borderWidth: 1, borderColor: c.border },
     pickerSearch: {
