@@ -18,7 +18,7 @@ import {
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, parseHours } from '../lib/format';
 import { dueDateAllowed } from '../lib/meetings';
-import { createTask, deleteIdea, listProjects, updateProject } from '../lib/queries';
+import { createTask, deleteIdea, listProjects, updateProject, updateTask } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
 
@@ -27,13 +27,15 @@ export default function NewTaskScreen() {
   const router = useRouter();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const { prefillTitle, prefillDescription, prefillProjectId, ideaId, nextAction } = useLocalSearchParams<{
+  const { prefillTitle, prefillDescription, prefillProjectId, ideaId, nextAction, phaseId } = useLocalSearchParams<{
     prefillTitle?: string;
     prefillDescription?: string;
     prefillProjectId?: string;
     ideaId?: string;
     /** '1': the new task becomes its project's next action (Project plans / Friday review). */
     nextAction?: string;
+    /** Link the new task to this phase (Project plans), if it stays in the phase's project. */
+    phaseId?: string;
   }>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [title, setTitle] = useState(prefillTitle ? decodeURIComponent(prefillTitle) : '');
@@ -92,6 +94,9 @@ export default function NewTaskScreen() {
       }
       if (nextAction === '1' && meeting.type !== 'meeting') {
         await updateProject(db, created.project_id, { next_action_task_id: created.id });
+      }
+      if (phaseId && meeting.type !== 'meeting' && created.project_id === prefillProjectId) {
+        await updateTask(db, created.id, { phase_id: phaseId });
       }
       router.back();
     } finally {
