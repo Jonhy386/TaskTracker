@@ -408,7 +408,7 @@ export function registerTools(server, { rest, userId }) {
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
         phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does it (their name); null = back to the user. Someone else's tasks are reminders only (no time, planning or estimates)."),
-        waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same project, mine or someone else\'s) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
+        waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same phase, mine or someone else\'s, as in the app\'s Project plans) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
       },
       annotations: write,
     },
@@ -433,7 +433,9 @@ export function registerTools(server, { rest, userId }) {
         const ids = [...new Set(patch.waits_for ?? [])].filter((x) => x !== task_id);
         for (const id of ids) {
           const dep = await getOne('tasks', id);
-          if (dep.project_id !== current.project_id) throw new Error(`"${dep.title}" is in another project: a task can only wait for tasks of its own project.`);
+          if (dep.project_id !== current.project_id) throw new Error(`"${dep.title}" is in another project: a task can only wait for tasks of its own phase.`);
+          // Same rule as the app (Project plans): only tasks of the same phase.
+          if ((dep.phase_id ?? null) !== ((patch.phase_id !== undefined ? patch.phase_id : current.phase_id) ?? null)) throw new Error(`"${dep.title}" is in another phase: a task can only wait for tasks of its own phase.`);
         }
         patch.waits_for = ids.length ? ids.join(',') : null;
       }
@@ -1169,12 +1171,16 @@ export function registerTools(server, { rest, userId }) {
     const thisWeek = mondayOf(today);
     const cutoff = Date.now() - days * 86_400_000;
     const cutoffIso = new Date(cutoff).toISOString();
-    const [projects, open, plans] = await Promise.all([
+    const [projects, open, plans, openIds] = await Promise.all([
       listProjects(),
       rest('GET', `tasks?user_id=eq.${uid}&status=in.(not_started,in_progress)&task_type=eq.task&repeat_days=is.null&assignee=is.null&created_at=lt.${enc(cutoffIso)}&updated_at=lt.${enc(cutoffIso)}&select=*`),
       rest('GET', `week_plans?user_id=eq.${uid}&week_start=gte.${thisWeek}&select=days`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=in.(not_started,in_progress)&select=id`),
     ]);
     const work = new Map(projects.filter((p) => p.kind !== 'personal' && !p.is_closed).map((p) => [p.id, p]));
+    // Locked = waits for another task that is still open (same as the app): not stale.
+    const stillOpen = new Set(openIds.map((r) => r.id));
+    const locked = (t) => (t.waits_for ?? '').split(',').some((id) => stillOpen.has(id.trim()));
     const plannedIds = new Set(plans.flatMap((p) => p.days.flatMap((d) => d.items.filter((i) => !i.excluded && !i.meeting).map((i) => i.task_id))));
     const candidates = open.filter(
       (t) =>
@@ -1183,6 +1189,7 @@ export function registerTools(server, { rest, userId }) {
         !(t.pinned_week && t.pinned_week >= thisWeek) &&
         !(t.waiting_on && t.waiting_until && t.waiting_until >= today) &&
         !t.assignee?.trim() &&
+        !locked(t) &&
         !plannedIds.has(t.id)
     );
     const sessions = candidates.length
@@ -1316,7 +1323,7 @@ export function registerTools(server, { rest, userId }) {
     const [projects, phases, tasks, settings] = await Promise.all([
       listProjects(),
       rest('GET', `project_phases?user_id=eq.${uid}&select=*&order=target_date,sort`),
-      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id,assignee`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id,assignee,waits_for`),
       workSettings(),
     ]);
     return { projects, phases, tasks, settings };
@@ -1383,7 +1390,9 @@ export function registerTools(server, { rest, userId }) {
   // Same as nextActionProblem in lib/projectPlan.ts.
   function nextActionOf(p, tasks) {
     const t = p.next_action_task_id ? tasks.find((x) => x.id === p.next_action_task_id && x.project_id === p.id) : null;
-    const problem = !t ? 'missing' : !isOpenTask(t) ? 'finished' : t.waiting_on ? 'waiting' : null;
+    // locked = waits for another task that is still open (Project plans dependencies)
+    const locked = !!t && (t.waits_for ?? '').split(',').some((id) => tasks.some((x) => x.id === id.trim() && isOpenTask(x)));
+    const problem = !t ? 'missing' : !isOpenTask(t) ? 'finished' : t.waiting_on ? 'waiting' : locked ? 'locked' : null;
     return {
       task: t ? { id: t.id, title: t.title, status: t.status, waiting_on: t.waiting_on ?? null } : null,
       problem,

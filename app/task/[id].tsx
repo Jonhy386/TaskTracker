@@ -18,20 +18,13 @@ import {
 } from 'react-native';
 import { ElapsedTime } from '../../components/ElapsedTime';
 import { showAlert } from '../../lib/alert';
-import {
-  formatDateDMY,
-  formatDateTimeDMY,
-  formatDuration,
-  formatDueDate,
-  formatHours,
-  formatTimeOnly,
-  parseHours,
-} from '../../lib/format';
+import { formatDateDMY, formatDateTimeDMY, formatDueDate, formatDuration, formatHours, formatTimeOnly, parseHours, shortDate } from '../../lib/format';
 import {
   deleteTask,
   getRunningSession,
   getTask,
   isOthers,
+  waitsForIds,
   listProjects,
   listSessionsForTask,
   markOccurrenceDone, markTaskDone,
@@ -105,6 +98,8 @@ export function TaskDetail({
   // Meeting follow-ups (minutes / prep) of this meeting, or the meeting this task follows.
   const [followUps, setFollowUps] = useState<Task[]>([]);
   const [parentMeeting, setParentMeeting] = useState<Task | null>(null);
+  // Open tasks this one waits for (set in Project plans): it's locked until they're done.
+  const [waitsOn, setWaitsOn] = useState<Task[]>([]);
 
   const reload = useCallback(async () => {
     const [taskRow, projectRows, sessionRows, runningSession] = await Promise.all([
@@ -138,6 +133,15 @@ export function TaskDetail({
         )
       );
       setParentMeeting(taskRow.linked_meeting_id ? await getTask(db, taskRow.linked_meeting_id) : null);
+      const ids = waitsForIds(taskRow);
+      setWaitsOn(
+        ids.length
+          ? await db.getAllAsync<Task>(
+              `SELECT * FROM tasks WHERE id IN (${ids.map(() => '?').join(', ')}) AND status IN ('not_started', 'in_progress')`,
+              ...ids
+            )
+          : []
+      );
     }
   }, [db, id]);
 
@@ -477,6 +481,20 @@ export function TaskDetail({
             </View>
           )}
 
+          {waitsOn.length > 0 && task.status !== 'done' && task.status !== 'cancelled' && (
+            <View style={styles.waitBox}>
+              <Text style={styles.meetingTitle}>🔒 Waits for</Text>
+              {waitsOn.map((w) => (
+                <Pressable key={w.id} onPress={() => router.push(`/task/${w.id}`)}>
+                  <Text style={styles.metaText}>
+                    ⛓ {w.title}
+                    {w.assignee?.trim() ? ` · 👤 ${w.assignee.trim()}` : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+
           {!!task.waiting_on && task.status !== 'done' && task.status !== 'cancelled' && (() => {
             const today = toDateKey(new Date());
             const late = !!task.waiting_until && task.waiting_until < today;
@@ -544,7 +562,7 @@ export function TaskDetail({
                   <Text style={[styles.metaText, { color: c.link }]}>
                     {f.status === 'done' ? '✓ ' : '→ '}
                     {f.title}
-                    {f.due_date && !f.repeat_days ? ` · due ${formatDateDMY(f.due_date).slice(0, 5)}` : ''} ›
+                    {f.due_date && !f.repeat_days ? ` · due ${shortDate(f.due_date)}` : ''} ›
                   </Text>
                 </Pressable>
               ))}
@@ -669,7 +687,7 @@ export function TaskDetail({
                     refresh();
                   }}
                 >
-                  <Text style={styles.doneButtonText}>Done for {formatDateDMY(nextDue).slice(0, 5)}</Text>
+                  <Text style={styles.doneButtonText}>Done for {shortDate(nextDue)}</Text>
                 </Pressable>
               )}
               <Pressable onPress={handleMarkDone} style={{ alignSelf: 'center', marginTop: 10 }}>
@@ -682,7 +700,7 @@ export function TaskDetail({
             </Pressable>
           ) : null}
 
-          {(!isOthers(task) || sessions.length > 0) && <Text style={styles.sectionTitle}>Time Sessions</Text>}
+          {(!isOthers(task) || sessions.length > 0) && <Text style={styles.sectionTitle}>Time sessions</Text>}
           {isOthers(task) && sessions.length === 0 ? null : sessions.length === 0 ? (
             <Text style={styles.emptyText}>No sessions logged yet.</Text>
           ) : (

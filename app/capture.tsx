@@ -196,16 +196,16 @@ export default function CaptureScreen() {
     setStep('idle');
     if (pendingCaptureId) {
       // Already has a PendingCapture from the first failed attempt — don't duplicate it.
-      showAlert('Still could not parse that', 'It remains in Needs Review for another try later.');
+      showAlert('Still could not parse that', 'It remains in Needs review for another try later.');
       return;
     }
     await createPendingCapture(db, textFallback, reason, audioUri);
     showAlert(
       'Could not parse that',
-      'It was saved to Needs Review so nothing is lost. You can retry it from there.',
+      'It was saved to Needs review so nothing is lost. You can retry it from there.',
       [
         { text: 'OK', style: 'cancel' },
-        { text: 'View Needs Review', onPress: () => router.replace('/needs-review') },
+        { text: 'View Needs review', onPress: () => router.replace('/needs-review') },
       ]
     );
   }

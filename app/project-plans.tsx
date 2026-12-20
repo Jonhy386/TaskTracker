@@ -38,8 +38,8 @@ import { currentEstimate } from '../lib/estimate';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-/** Task due date, small: '23/Dec'. */
-const dueLabel = (k: string) => `${Number(k.slice(8, 10))}/${MONTHS[Number(k.slice(5, 7)) - 1]}`;
+/** Task due date, small: '23 Dec' (same style as everywhere). */
+const dueLabel = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const shortDate = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
 
@@ -499,7 +499,9 @@ function NextAction(props: {
         ? 'Finished: pick the next one'
         : problem === 'waiting'
           ? `Waiting on ${t?.waiting_on}`
-          : null;
+          : problem === 'locked'
+            ? '🔒 Waits for another task'
+            : null;
   const candidates = nextActionCandidates(project, props.tasks).filter((x) => x.id !== project.next_action_task_id);
 
   return (
@@ -795,8 +797,8 @@ function PhaseCard(props: {
     ]);
   };
   // A suggestion only: share of the phase's estimated hours already done.
-  const est = props.linked.reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
-  const estDone = props.linked.filter((t) => !isOpen(t)).reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
+  const est = props.linked.reduce((n, t) => n + (currentEstimate(t) ?? 0), 0);
+  const estDone = props.linked.filter((t) => !isOpen(t)).reduce((n, t) => n + (currentEstimate(t) ?? 0), 0);
   const taskPct = est > 0 ? Math.round((estDone / est) * 100) : s.total ? Math.round((s.done / s.total) * 100) : null;
   const fitLine =
     !phase.done && s.level !== 'overdue' && s.level !== 'no_tasks'

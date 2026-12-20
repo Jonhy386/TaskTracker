@@ -70,6 +70,7 @@ export function TaskRow({
       )}
       <View style={[s.dot, { backgroundColor: project?.color ?? '#999' }]} />
       <Text style={[s.title, finished && s.titleDone]} numberOfLines={1}>
+        {task.blocked && !finished ? '🔒 ' : ''}
         {isRepeatingTask(task) ? '🔁 ' : ''}
         {task.title}
         {task.created_by === 'claude' ? '  🤖' : ''}

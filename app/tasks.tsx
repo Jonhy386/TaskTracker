@@ -1,7 +1,7 @@
 import { useFocusEffect, useRouter } from "expo-router";
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../lib/meetings";
-import { formatDateDMY } from "../lib/format";
+import { formatDateDMY, shortDate } from "../lib/format";
 import { getCachedWorkSettings } from "../lib/workSettings";
 import { fromDateKey, isWorkDay, toDateKey } from "../lib/workCalendar";
 
@@ -296,7 +296,7 @@ function TasksMobile() {
                   ]}
                 />
                 <View style={styles.taskInfo}>
-                  <Text style={styles.taskTitle}>{item.title}</Text>
+                  <Text style={styles.taskTitle}>{item.blocked && item.status !== "done" && item.status !== "cancelled" ? "🔒 " : ""}{item.title}</Text>
                   <Text style={styles.taskMeta}>
                     {project?.name ?? "Unknown project"}
                     {item.task_type === "meeting"
@@ -304,9 +304,9 @@ function TasksMobile() {
                       : isRepeatingTask(item)
                         ? ` · 🔁 ${formatRepeat(item)}${(() => { const n = nextOpenOccurrence(item, skipNonWork); return n ? ` · next ${formatDueDate(n)}` : ""; })()}`
                         : item.due_date
-                          ? ` · ${formatDueDate(item.due_date)}${item.start_date ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}` : ""}`
+                          ? ` · ${formatDueDate(item.due_date)}${item.start_date ? ` · from ${shortDate(item.start_date)}` : ""}`
                           : item.start_date
-                            ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}`
+                            ? ` · from ${shortDate(item.start_date)}`
                             : ""}
                     {item.task_type === "meeting"
                       ? ""

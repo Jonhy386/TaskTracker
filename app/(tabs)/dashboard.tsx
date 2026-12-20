@@ -3,7 +3,7 @@ import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatHours } from '../../lib/format';
+import { formatDateDMY, formatHours, shortDate } from '../../lib/format';
 import { remainingHours } from '../../lib/planner';
 import { effectiveDue, isRepeatingTask } from '../../lib/meetings';
 import { getDayProjectTotals, listProjects, listTasks } from '../../lib/queries';
@@ -195,7 +195,7 @@ export default function DashboardScreen() {
   } else if (data.toRegister.length > 0) {
     next = {
       text: `${data.toRegister.length} day${data.toRegister.length > 1 ? 's' : ''} to register in the company system`,
-      action: 'Time Report',
+      action: 'Time report',
       to: `/reports?day=${data.toRegister[0]}`,
       tone: 'info',
     };
@@ -221,7 +221,7 @@ export default function DashboardScreen() {
   const maxProject = Math.max(1, ...data.byProject.map((p) => p.hours));
   const points: TrendPoint[] =
     trendMode === 'weeks'
-      ? data.trend.map((w) => ({ key: w.weekStart, label: formatDateDMY(w.weekStart).slice(0, 5), logged: w.logged, capacity: w.capacity }))
+      ? data.trend.map((w) => ({ key: w.weekStart, label: shortDate(w.weekStart), logged: w.logged, capacity: w.capacity }))
       : data.dayTrend;
   const maxTrend = Math.max(1, ...points.map((w) => Math.max(w.logged, w.capacity)));
   const isCurrent = (p: TrendPoint, i: number) =>
@@ -304,7 +304,7 @@ export default function DashboardScreen() {
                 </Text>
                 <Text style={[styles.listMeta, late && styles.lateText]}>
                   {late ? '⚠ ' : ''}
-                  {formatDateDMY(t.due_date!).slice(0, 5)}
+                  {shortDate(t.due_date!)}
                 </Text>
               </Pressable>
             );

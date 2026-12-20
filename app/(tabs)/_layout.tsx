@@ -51,7 +51,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="reports"
         options={{
-          title: 'Time Report',
+          title: 'Time report',
           tabBarLabel: 'Time',
           tabBarIcon: ({ color, size }) => <Ionicons name="time-outline" size={size} color={color} />,
         }}

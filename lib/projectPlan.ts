@@ -317,7 +317,7 @@ const fmt = (h: number) => `${Math.round(h * 10) / 10}h`;
 
 // ---------- next action ----------
 
-export type NextActionProblem = 'missing' | 'finished' | 'waiting' | null;
+export type NextActionProblem = 'missing' | 'finished' | 'waiting' | 'locked' | null;
 
 /** Why a managed project's next action needs attention (null = fine). */
 export function nextActionProblem(project: Project, tasksById: Map<string, Task>): NextActionProblem {
@@ -326,6 +326,7 @@ export function nextActionProblem(project: Project, tasksById: Map<string, Task>
   if (!t || t.project_id !== project.id) return 'missing';
   if (!isOpen(t)) return 'finished';
   if (t.waiting_on) return 'waiting';
+  if (t.blocked) return 'locked';
   return null;
 }
 
@@ -333,11 +334,12 @@ export const NEXT_ACTION_PROBLEM_TEXT: Record<Exclude<NextActionProblem, null>, 
   missing: 'has nothing to do next',
   finished: 'its next action is finished',
   waiting: 'its next action is waiting on someone',
+  locked: 'its next action waits for another task',
 };
 
 /** Open tasks a project's next action can be picked from (not meetings, not waiting first). */
 export function nextActionCandidates(project: Project, tasks: Task[]): Task[] {
   return tasks
     .filter((t) => t.project_id === project.id && isOpen(t) && !isMeeting(t))
-    .sort((a, b) => Number(!!a.waiting_on) - Number(!!b.waiting_on) || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'));
+    .sort((a, b) => Number(!!a.waiting_on || !!a.blocked) - Number(!!b.waiting_on || !!b.blocked) || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'));
 }
