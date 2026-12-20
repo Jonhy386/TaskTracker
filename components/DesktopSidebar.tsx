@@ -17,6 +17,8 @@ type Route =
   | '/plan-week'
   | '/friday-review'
   | '/project-plans'
+  | '/project-board'
+  | '/gantt'
   | '/clients'
   | '/calendar'
   | '/reports'
@@ -37,6 +39,8 @@ const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
 const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
+  { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
+  { label: 'Gantt', icon: '📐', route: '/gantt' },
   { label: 'Client view', icon: '🤝', route: '/clients' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
