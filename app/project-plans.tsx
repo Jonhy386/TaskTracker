@@ -1,17 +1,16 @@
-// Project plans: for each project where João is the project manager
-// ("I'm managing a project here"), its next action and its macro plan (phases
-// with target dates, linked tasks, deadline risk). Other work projects are
-// listed below with the switch to turn it on. Same data as the connector's
-// get_project_plan / create_phase / update_phase / set_next_action.
+// Project plans: one managed project at a time ("I'm managing a project here").
+// Pick the project in the pills at the top, then see only that project: its
+// status at a glance, next action, a timeline of its phases (target dates) and
+// one card per phase with progress, deadline risk and its tasks. Same data as
+// the connector's get_project_plan / create_phase / update_phase / set_next_action.
 import DateTimePicker from '../components/DateTimePickerCompat';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { showAlert } from '../lib/alert';
 import { isMeeting, isRepeatingTask } from '../lib/meetings';
 import {
-  NEXT_ACTION_PROBLEM_TEXT,
   createPhase,
   deletePhase,
   isManaged,
@@ -19,13 +18,12 @@ import {
   nextActionCandidates,
   nextActionProblem,
   phaseStatuses,
-  riskText,
   updatePhase,
+  type PhaseRiskLevel,
   type PhaseStatus,
   type ProjectPhase,
 } from '../lib/projectPlan';
 import { listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
-import { RiskBadge } from '../components/RiskBadge';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
@@ -34,7 +32,50 @@ import { fromDateKey, toDateKey, type WorkSettings } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
-const dmy = (k: string) => `${k.slice(8, 10)}/${k.slice(5, 7)}/${k.slice(0, 4)}`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortDate = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
+const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
+
+function daysBetween(fromKey: string, toKey: string) {
+  return Math.round((fromDateKey(toKey).getTime() - fromDateKey(fromKey).getTime()) / 86_400_000);
+}
+function whenText(today: string, key: string) {
+  const d = daysBetween(today, key);
+  if (d === 0) return 'today';
+  if (d === 1) return 'tomorrow';
+  if (d === -1) return '1 day late';
+  return d > 0 ? `in ${d} days` : `${-d} days late`;
+}
+
+// Status colours and short labels (the long explanation lives in lib/projectPlan riskText).
+const LEVEL: Record<PhaseRiskLevel, { label: string; color: string }> = {
+  ok: { label: 'On track', color: '#059669' },
+  tight: { label: 'Tight', color: '#D97706' },
+  at_risk: { label: 'At risk', color: '#DC2626' },
+  overdue: { label: 'Late', color: '#DC2626' },
+  no_tasks: { label: 'No tasks', color: '#64748B' },
+  done: { label: 'Done', color: '#059669' },
+};
+const SEVERITY: PhaseRiskLevel[] = ['overdue', 'at_risk', 'tight', 'ok', 'no_tasks', 'done'];
+
+// The selected project is remembered between visits (web: localStorage).
+const SELECTED_KEY = 'project_plans_selected';
+function readSelected(): string | null {
+  if (Platform.OS !== 'web') return null;
+  try {
+    return window.localStorage.getItem(SELECTED_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeSelected(id: string) {
+  if (Platform.OS !== 'web') return;
+  try {
+    window.localStorage.setItem(SELECTED_KEY, id);
+  } catch {
+    // ignore
+  }
+}
 
 export default function ProjectPlansScreen() {
   const db = useSQLiteContext();
@@ -50,9 +91,11 @@ export default function ProjectPlansScreen() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
+  const [selectedId, setSelectedId] = useState<string | null>(params.project ?? readSelected());
+  const [choosingProject, setChoosingProject] = useState(false);
   const [openPhase, setOpenPhase] = useState<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null); // project id
-  const [pickingNext, setPickingNext] = useState<string | null>(params.project ?? null);
+  const [addingPhase, setAddingPhase] = useState(false);
+  const [pickingNext, setPickingNext] = useState(!!params.project);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -71,11 +114,26 @@ export default function ProjectPlansScreen() {
     }, [reload])
   );
 
+  const today = toDateKey(new Date());
   const tasksById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
   const statuses = useMemo(() => phaseStatuses({ phases, tasks, projects, settings }), [phases, tasks, projects, settings]);
   const work = projects.filter((p) => p.kind === 'work' && !p.is_closed);
   const managed = work.filter(isManaged);
   const others = work.filter((p) => !isManaged(p));
+  const project = managed.find((p) => p.id === selectedId) ?? managed[0];
+
+  useEffect(() => {
+    if (project && project.id !== selectedId) setSelectedId(project.id);
+  }, [project, selectedId]);
+
+  function select(id: string) {
+    setSelectedId(id);
+    writeSelected(id);
+    setOpenPhase(null);
+    setAddingPhase(false);
+    setPickingNext(false);
+    setChoosingProject(false);
+  }
 
   async function run(fn: () => Promise<unknown>) {
     try {
@@ -86,24 +144,21 @@ export default function ProjectPlansScreen() {
     reload();
   }
 
-  function toggleManaged(p: Project) {
-    if (isManaged(p)) {
-      showAlert(
-        `Stop managing ${p.name}?`,
-        "Its phases and next action are kept but hidden, and it won't be flagged in the Friday review. Turn it back on any time.",
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Turn off', onPress: () => run(() => updateProject(db, p.id, { managed: 0 })) },
-        ]
-      );
-      return;
-    }
+  function startManaging(p: Project) {
+    select(p.id);
     run(() => updateProject(db, p.id, { managed: 1 }));
+  }
+
+  function stopManaging(p: Project) {
+    showAlert(`Stop managing ${p.name}?`, 'Its plan is kept. Turn it back on any time.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Stop', onPress: () => run(() => updateProject(db, p.id, { managed: 0 })) },
+    ]);
   }
 
   function removePhase(ph: ProjectPhase) {
     const linked = tasks.filter((t) => t.phase_id === ph.id);
-    showAlert(`Delete phase "${ph.name}"?`, linked.length ? `${linked.length} task(s) keep existing, just without a phase.` : undefined, [
+    showAlert(`Delete "${ph.name}"?`, linked.length ? 'Its tasks stay, just without a phase.' : undefined, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -125,157 +180,264 @@ export default function ProjectPlansScreen() {
     );
   }
 
-  function renderPhase(ph: ProjectPhase, project: Project) {
-    const s = statuses.get(ph.id) as PhaseStatus;
-    const expanded = openPhase === ph.id;
-    const linked = tasks.filter((t) => t.phase_id === ph.id && t.status !== 'cancelled' && !isMeeting(t));
+  // ---------- nothing managed yet: just pick a project ----------
+  if (!project) {
     return (
-      <View key={ph.id} style={styles.phase}>
-        <Pressable onPress={() => setOpenPhase(expanded ? null : ph.id)}>
-          <View style={styles.phaseHead}>
-            <Text style={[styles.phaseName, ph.done && styles.doneText]} numberOfLines={2}>
-              {ph.name}
-            </Text>
-            <Text style={styles.meta}>{dmy(ph.target_date)}</Text>
-          </View>
-          <View style={styles.metaRow}>
-            <RiskBadge level={s.level} styles={styles} />
-            <Text style={[styles.meta, { flex: 1 }]}>{riskText(s)}</Text>
-          </View>
-        </Pressable>
-        {expanded && (
-          <PhaseEditor
-            phase={ph}
-            project={project}
-            linked={linked}
-            candidates={tasks.filter((t) => t.project_id === project.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== ph.id)}
-            phasesById={new Map(phases.map((x) => [x.id, x]))}
-            styles={styles}
-            c={c}
-            onOpenTask={(id) => router.push(`/task/${id}`)}
-            onSave={(fields) => run(() => updatePhase(userId!, ph.id, fields))}
-            onLink={(taskId, link) => run(() => updateTask(db, taskId, { phase_id: link ? ph.id : null }))}
-            onDelete={() => removePhase(ph)}
-          />
-        )}
-      </View>
+      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <Text style={styles.bigTitle}>Pick a project to plan</Text>
+        <View style={{ marginTop: 12, gap: 8 }}>
+          {others.map((p) => (
+            <Pressable key={p.id} style={styles.pickRow} onPress={() => startManaging(p)}>
+              <View style={[styles.dot, { backgroundColor: p.color }]} />
+              <Text style={styles.pickName}>{p.name}</Text>
+              <Text style={styles.chevron}>›</Text>
+            </Pressable>
+          ))}
+          {others.length === 0 && <Text style={styles.meta}>No open work projects.</Text>}
+        </View>
+      </ScrollView>
     );
   }
 
-  function renderNextAction(p: Project) {
-    const problem = nextActionProblem(p, tasksById);
-    const t = p.next_action_task_id ? tasksById.get(p.next_action_task_id) : undefined;
-    const picking = pickingNext === p.id;
-    const candidates = nextActionCandidates(p, tasks).filter((x) => x.id !== p.next_action_task_id);
-    return (
-      <View style={styles.nextBox}>
-        <Text style={styles.fieldLabel}>Next action</Text>
-        {t && problem !== 'missing' ? (
-          <Pressable onPress={() => router.push(`/task/${t.id}`)}>
-            <Text style={[styles.taskTitle, !isOpen(t) && styles.doneText]}>→ {t.title}</Text>
-          </Pressable>
-        ) : null}
-        {problem && <Text style={styles.warn}>⚠ {p.name} {NEXT_ACTION_PROBLEM_TEXT[problem]}.</Text>}
-        {picking ? (
-          <View style={{ marginTop: 6 }}>
-            {candidates.map((x) => (
-              <Pressable
-                key={x.id}
-                style={styles.linkedRow}
-                onPress={() => {
-                  setPickingNext(null);
-                  run(() => updateProject(db, p.id, { next_action_task_id: x.id }));
-                }}
-              >
-                <Text style={styles.compareTitle} numberOfLines={1}>
-                  {x.title}
-                  {x.waiting_on ? ` · waiting on ${x.waiting_on}` : ''}
-                </Text>
-              </Pressable>
-            ))}
-            {candidates.length === 0 && <Text style={styles.meta}>No other open tasks in {p.name}.</Text>}
-            <View style={styles.chips}>
-              <Pressable style={styles.chip} onPress={() => router.push({ pathname: '/new-task', params: { prefillProjectId: p.id, nextAction: '1' } })}>
-                <Text style={styles.chipText}>+ New task</Text>
-              </Pressable>
-              <Pressable style={styles.chip} onPress={() => setPickingNext(null)}>
-                <Text style={styles.chipText}>Close</Text>
-              </Pressable>
-            </View>
-          </View>
-        ) : (
-          <Pressable hitSlop={6} onPress={() => setPickingNext(p.id)} style={{ marginTop: 4 }}>
-            <Text style={styles.link}>{t && problem !== 'missing' ? 'Change' : 'Pick the next action'}</Text>
-          </Pressable>
-        )}
-      </View>
-    );
-  }
+  // ---------- one project ----------
+  const projectPhases = phases.filter((ph) => ph.project_id === project.id);
+  const projectStatuses = projectPhases.map((ph) => statuses.get(ph.id)).filter(Boolean) as PhaseStatus[];
+  const openStatuses = projectStatuses.filter((s) => !s.phase.done);
+  const worst = SEVERITY.find((lv) => projectStatuses.some((s) => s.level === lv));
+  const nextPhase = [...openStatuses].sort((a, b) => a.phase.target_date.localeCompare(b.phase.target_date))[0];
+  const doneTasks = projectStatuses.reduce((n, s) => n + s.done, 0);
+  const totalTasks = projectStatuses.reduce((n, s) => n + s.total, 0);
+  const hoursLeft = openStatuses.reduce((n, s) => n + s.remaining, 0);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      <Text style={styles.helper}>
-        For clients where you're the project manager and there's a project to manage. Each one gets a next action and a
-        macro plan: phases with target dates, in any order. A phase is at risk when the hours left on its tasks don't fit
-        in your work time before its date (meetings and the daily buffer taken off).
-      </Text>
-
-      {managed.length === 0 && <Text style={styles.empty}>You're not managing any project yet. Turn one on below.</Text>}
-
-      {managed.map((p) => {
-        const list = phases.filter((ph) => ph.project_id === p.id);
-        return (
-          <View key={p.id} style={styles.card}>
-            <View style={styles.cardHead}>
-              <View style={[styles.dot, { backgroundColor: p.color }]} />
-              <Text style={styles.projectName}>{p.name}</Text>
-              <Pressable hitSlop={8} onPress={() => toggleManaged(p)}>
-                <Text style={styles.meta}>Managing ✓</Text>
-              </Pressable>
-            </View>
-            {renderNextAction(p)}
-            <Text style={styles.fieldLabel}>Phases</Text>
-            {list.length === 0 && <Text style={styles.meta}>No phases yet.</Text>}
-            {list.map((ph) => renderPhase(ph, p))}
-            {adding === p.id ? (
-              <NewPhase
-                styles={styles}
-                c={c}
-                onCancel={() => setAdding(null)}
-                onSave={(name, date) => {
-                  setAdding(null);
-                  run(() => createPhase(userId!, { project_id: p.id, name, target_date: date }));
-                }}
-              />
-            ) : (
-              <Pressable hitSlop={6} onPress={() => setAdding(p.id)} style={{ marginTop: 8 }}>
-                <Text style={styles.link}>+ Add phase</Text>
-              </Pressable>
-            )}
-          </View>
-        );
-      })}
-
-      {others.length > 0 && (
-        <>
-          <Text style={styles.step}>Other work projects</Text>
-          <Text style={styles.helper}>Turn on "I'm managing a project here" when there's a project to manage, not only support and meetings.</Text>
+      {/* project switcher */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.pills}>
+        {managed.map((p) => {
+          const on = p.id === project.id;
+          return (
+            <Pressable key={p.id} onPress={() => select(p.id)} style={[styles.pill, on && { backgroundColor: p.color, borderColor: p.color }]}>
+              {!on && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+              <Text style={[styles.pillText, on && styles.pillTextOn]}>{p.name}</Text>
+            </Pressable>
+          );
+        })}
+        {others.length > 0 && (
+          <Pressable onPress={() => setChoosingProject(!choosingProject)} style={styles.pill} accessibilityLabel="Plan another project">
+            <Text style={styles.pillText}>{choosingProject ? '✕' : '＋'}</Text>
+          </Pressable>
+        )}
+      </ScrollView>
+      {choosingProject && (
+        <View style={styles.dropdown}>
           {others.map((p) => (
-            <View key={p.id} style={styles.otherRow}>
+            <Pressable key={p.id} style={styles.pickRow} onPress={() => startManaging(p)}>
               <View style={[styles.dot, { backgroundColor: p.color }]} />
-              <Text style={[styles.compareTitle]}>{p.name}</Text>
-              <Pressable style={styles.chip} onPress={() => toggleManaged(p)}>
-                <Text style={styles.chipText}>I'm managing a project here</Text>
-              </Pressable>
-            </View>
+              <Text style={styles.pickName}>{p.name}</Text>
+              <Text style={styles.chevron}>＋</Text>
+            </Pressable>
           ))}
-        </>
+        </View>
       )}
+
+      {/* at a glance */}
+      <View style={styles.tiles}>
+        <Tile styles={styles} label="Status" value={worst ? LEVEL[worst].label : '—'} color={worst ? LEVEL[worst].color : c.textMuted} />
+        <Tile
+          styles={styles}
+          label="Next date"
+          value={nextPhase ? shortDate(nextPhase.phase.target_date) : '—'}
+          sub={nextPhase ? whenText(today, nextPhase.phase.target_date) : undefined}
+        />
+        <Tile styles={styles} label="Tasks" value={totalTasks ? `${doneTasks}/${totalTasks}` : '—'} sub={hoursLeft ? `${fmtH(hoursLeft)} left` : undefined}>
+          {totalTasks > 0 && <Bar styles={styles} pct={doneTasks / totalTasks} color={c.text} />}
+        </Tile>
+      </View>
+
+      {/* next action */}
+      <NextAction
+        project={project}
+        tasks={tasks}
+        tasksById={tasksById}
+        picking={pickingNext}
+        setPicking={setPickingNext}
+        styles={styles}
+        onOpen={(id) => router.push(`/task/${id}`)}
+        onPick={(id) => {
+          setPickingNext(false);
+          run(() => updateProject(db, project.id, { next_action_task_id: id }));
+        }}
+        onNew={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project.id, nextAction: '1' } })}
+      />
+
+      {/* timeline */}
+      {projectPhases.length > 0 && <Timeline statuses={projectStatuses} today={today} styles={styles} c={c} />}
+
+      {/* phases */}
+      <View style={styles.sectionHead}>
+        <Text style={styles.section}>Phases</Text>
+        {!addingPhase && (
+          <Pressable hitSlop={8} onPress={() => setAddingPhase(true)}>
+            <Text style={styles.link}>＋ Phase</Text>
+          </Pressable>
+        )}
+      </View>
+      {addingPhase && (
+        <NewPhase
+          styles={styles}
+          c={c}
+          onCancel={() => setAddingPhase(false)}
+          onSave={(name, date) => {
+            setAddingPhase(false);
+            run(() => createPhase(userId!, { project_id: project.id, name, target_date: date }));
+          }}
+        />
+      )}
+      {projectPhases.length === 0 && !addingPhase && (
+        <Pressable style={styles.emptyCard} onPress={() => setAddingPhase(true)}>
+          <Text style={styles.emptyIcon}>🗓️</Text>
+          <Text style={styles.emptyText}>Add the first phase</Text>
+        </Pressable>
+      )}
+      {projectStatuses.map((s) => (
+        <PhaseCard
+          key={s.phase.id}
+          s={s}
+          today={today}
+          expanded={openPhase === s.phase.id}
+          onToggle={() => setOpenPhase(openPhase === s.phase.id ? null : s.phase.id)}
+          linked={tasks
+            .filter((t) => t.phase_id === s.phase.id && t.status !== 'cancelled' && !isMeeting(t))
+            .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)))}
+          candidates={tasks.filter(
+            (t) => t.project_id === project.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== s.phase.id
+          )}
+          styles={styles}
+          c={c}
+          onOpenTask={(id) => router.push(`/task/${id}`)}
+          onNewTask={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project.id, phaseId: s.phase.id } })}
+          onSave={(fields) => run(() => updatePhase(userId!, s.phase.id, fields))}
+          onLink={(taskId, link) => run(() => updateTask(db, taskId, { phase_id: link ? s.phase.id : null }))}
+          onToggleTask={(t) => run(() => updateTask(db, t.id, { status: isOpen(t) ? 'done' : 'not_started' }))}
+          onDelete={() => removePhase(s.phase)}
+        />
+      ))}
+
+      <Pressable hitSlop={8} onPress={() => stopManaging(project)} style={{ marginTop: 32, alignSelf: 'center' }}>
+        <Text style={styles.meta}>Stop managing {project.name}</Text>
+      </Pressable>
     </ScrollView>
   );
 }
 
 type Styles = ReturnType<typeof createStyles>;
+
+function Tile(props: { styles: Styles; label: string; value: string; sub?: string; color?: string; children?: ReactNode }) {
+  const { styles } = props;
+  return (
+    <View style={styles.tile}>
+      <Text style={styles.tileLabel}>{props.label}</Text>
+      <Text style={[styles.tileValue, props.color ? { color: props.color } : null]} numberOfLines={1}>
+        {props.value}
+      </Text>
+      {props.children}
+      {props.sub ? <Text style={styles.tileSub}>{props.sub}</Text> : null}
+    </View>
+  );
+}
+
+function Bar({ styles, pct, color }: { styles: Styles; pct: number; color: string }) {
+  return (
+    <View style={styles.barTrack}>
+      <View style={[styles.barFill, { width: `${Math.round(Math.max(0, Math.min(1, pct)) * 100)}%`, backgroundColor: color }]} />
+    </View>
+  );
+}
+
+function NextAction(props: {
+  project: Project;
+  tasks: Task[];
+  tasksById: Map<string, Task>;
+  picking: boolean;
+  setPicking: (v: boolean) => void;
+  styles: Styles;
+  onOpen: (id: string) => void;
+  onPick: (id: string) => void;
+  onNew: () => void;
+}) {
+  const { project, styles } = props;
+  const problem = nextActionProblem(project, props.tasksById);
+  const t = project.next_action_task_id ? props.tasksById.get(project.next_action_task_id) : undefined;
+  const has = !!t && problem !== 'missing';
+  const warn =
+    problem === 'missing'
+      ? 'Nothing to do next'
+      : problem === 'finished'
+        ? 'Finished: pick the next one'
+        : problem === 'waiting'
+          ? `Waiting on ${t?.waiting_on}`
+          : null;
+  const candidates = nextActionCandidates(project, props.tasks).filter((x) => x.id !== project.next_action_task_id);
+
+  return (
+    <View style={[styles.nextCard, warn ? styles.nextCardWarn : null]}>
+      <View style={styles.nextHead}>
+        <Text style={styles.nextLabel}>NEXT ACTION</Text>
+        <Pressable hitSlop={8} onPress={() => props.setPicking(!props.picking)}>
+          <Text style={styles.link}>{props.picking ? 'Close' : has ? 'Change' : 'Pick'}</Text>
+        </Pressable>
+      </View>
+      {has ? (
+        <Pressable onPress={() => props.onOpen(t!.id)}>
+          <Text style={[styles.nextTitle, !isOpen(t!) && styles.doneText]} numberOfLines={2}>
+            {t!.title}
+          </Text>
+        </Pressable>
+      ) : null}
+      {warn && <Text style={styles.warn}>⚠ {warn}</Text>}
+      {props.picking && (
+        <View style={{ marginTop: 8 }}>
+          {candidates.slice(0, 12).map((x) => (
+            <Pressable key={x.id} style={styles.taskRow} onPress={() => props.onPick(x.id)}>
+              <Text style={styles.taskTitle} numberOfLines={1}>
+                {x.title}
+              </Text>
+              {x.waiting_on ? <Text style={styles.meta}>⏳</Text> : null}
+            </Pressable>
+          ))}
+          <Pressable style={styles.taskRow} onPress={props.onNew}>
+            <Text style={[styles.taskTitle, styles.linkColor]}>＋ New task</Text>
+          </Pressable>
+        </View>
+      )}
+    </View>
+  );
+}
+
+function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; today: string; styles: Styles; c: ThemeColors }) {
+  const all = [today, ...statuses.map((s) => s.phase.target_date)].sort();
+  const start = all[0];
+  const span = Math.max(1, daysBetween(start, all[all.length - 1]));
+  const pos = (k: string) => `${6 + (daysBetween(start, k) / span) * 88}%` as `${number}%`;
+  const sorted = [...statuses].sort((a, b) => a.phase.target_date.localeCompare(b.phase.target_date));
+  return (
+    <View style={styles.timeline}>
+      <View style={styles.track} />
+      <View style={[styles.todayLine, { left: pos(today) }]} />
+      <Text style={[styles.todayText, { left: pos(today) }]}>Today</Text>
+      {sorted.map((s, i) => (
+        <View key={s.phase.id} style={[styles.marker, { left: pos(s.phase.target_date) }]}>
+          <View style={[styles.markerDot, { backgroundColor: s.phase.done ? c.textMuted : LEVEL[s.level].color }]}>
+            {s.phase.done && <Text style={styles.markerCheck}>✓</Text>}
+          </View>
+          <Text style={[styles.markerText, i % 2 ? { top: 36 } : null]} numberOfLines={1}>
+            {shortDate(s.phase.target_date)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+}
 
 function DateField({ value, onChange }: { value: string; onChange: (key: string) => void }) {
   return (
@@ -300,107 +462,137 @@ function NewPhase(props: { styles: Styles; c: ThemeColors; onSave: (name: string
   });
   return (
     <View style={styles.editor}>
-      <TextInput
-        style={styles.input}
-        value={name}
-        onChangeText={setName}
-        placeholder="Phase, e.g. Go-live"
-        placeholderTextColor={c.textMuted}
-        autoFocus
-      />
-      <Text style={styles.fieldLabel}>Target date</Text>
-      <DateField value={date} onChange={setDate} />
-      <View style={[styles.chips, { marginTop: 12 }]}>
-        <Pressable style={styles.primaryBtnSmall} disabled={!name.trim()} onPress={() => props.onSave(name.trim(), date)}>
-          <Text style={styles.primaryText}>Add</Text>
-        </Pressable>
+      <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="Phase name" placeholderTextColor={c.textMuted} autoFocus />
+      <View style={styles.actions}>
+        <DateField value={date} onChange={setDate} />
+        <View style={{ flex: 1 }} />
         <Pressable style={styles.chip} onPress={props.onCancel}>
           <Text style={styles.chipText}>Cancel</Text>
+        </Pressable>
+        <Pressable style={[styles.primaryBtn, !name.trim() && { opacity: 0.4 }]} disabled={!name.trim()} onPress={() => props.onSave(name.trim(), date)}>
+          <Text style={styles.primaryText}>Add</Text>
         </Pressable>
       </View>
     </View>
   );
 }
 
-function PhaseEditor(props: {
-  phase: ProjectPhase;
-  project: Project;
+function PhaseCard(props: {
+  s: PhaseStatus;
+  today: string;
+  expanded: boolean;
+  onToggle: () => void;
   linked: Task[];
   candidates: Task[];
-  phasesById: Map<string, ProjectPhase>;
   styles: Styles;
   c: ThemeColors;
   onOpenTask: (id: string) => void;
+  onNewTask: () => void;
   onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done'>>) => void;
   onLink: (taskId: string, link: boolean) => void;
+  onToggleTask: (t: Task) => void;
   onDelete: () => void;
 }) {
-  const { phase, linked, candidates, styles, c } = props;
+  const { s, styles, c } = props;
+  const phase = s.phase;
+  const lv = LEVEL[s.level];
   const [name, setName] = useState(phase.name);
-  const [picking, setPicking] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [search, setSearch] = useState('');
   const q = search.trim().toLowerCase();
-  const shown = candidates.filter((t) => !q || t.title.toLowerCase().includes(q)).slice(0, 30);
+  const shown = props.candidates.filter((t) => !q || t.title.toLowerCase().includes(q)).slice(0, 20);
+  const saveName = () => {
+    if (name.trim() && name.trim() !== phase.name) props.onSave({ name: name.trim() });
+  };
+  const fitLine =
+    !phase.done && s.level !== 'overdue' && s.level !== 'no_tasks'
+      ? `${fmtH(s.remaining)} of work · ${fmtH(s.capacity)} free until then${s.noEstimate ? ` · ${s.noEstimate} without estimate` : ''}`
+      : null;
 
   return (
-    <View style={styles.editor}>
-      <TextInput
-        style={styles.input}
-        value={name}
-        onChangeText={setName}
-        onBlur={() => name.trim() && name.trim() !== phase.name && props.onSave({ name: name.trim() })}
-        onSubmitEditing={() => name.trim() && name.trim() !== phase.name && props.onSave({ name: name.trim() })}
-        placeholderTextColor={c.textMuted}
-      />
-      <Text style={styles.fieldLabel}>Target date</Text>
-      <DateField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} />
-
-      <Text style={styles.fieldLabel}>Tasks in this phase</Text>
-      {linked.length === 0 && <Text style={styles.meta}>None yet.</Text>}
-      {linked.map((t) => (
-        <View key={t.id} style={styles.linkedRow}>
-          <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
-            <Text style={[styles.compareTitle, t.status === 'done' && styles.doneText]} numberOfLines={1}>
-              {t.status === 'done' ? '✓ ' : ''}
-              {t.title}
-              {t.estimate_hours == null && isOpen(t) ? ' · no estimate' : ''}
+    <View style={[styles.phaseCard, { borderLeftColor: phase.done ? c.border : lv.color }]}>
+      <Pressable onPress={props.onToggle}>
+        <View style={styles.phaseTop}>
+          <Text style={[styles.phaseName, phase.done && styles.doneText]} numberOfLines={2}>
+            {phase.name}
+          </Text>
+          <View style={[styles.badge, { backgroundColor: lv.color + '22' }]}>
+            <Text style={[styles.badgeText, { color: lv.color }]}>{lv.label}</Text>
+          </View>
+        </View>
+        <View style={styles.phaseMeta}>
+          <Text style={styles.metaStrong}>{shortDate(phase.target_date)}</Text>
+          {!phase.done && <Text style={styles.meta}>{whenText(props.today, phase.target_date)}</Text>}
+          <View style={{ flex: 1 }} />
+          {s.total > 0 && (
+            <Text style={styles.meta}>
+              {s.done}/{s.total}
             </Text>
-          </Pressable>
-          <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)}>
-            <Text style={[styles.link, { color: c.danger }]}>✕</Text>
-          </Pressable>
+          )}
         </View>
-      ))}
-      {picking ? (
-        <View style={{ marginTop: 6 }}>
-          <TextInput style={styles.input} value={search} onChangeText={setSearch} placeholder="Search open tasks" placeholderTextColor={c.textMuted} />
-          {shown.map((t) => (
-            <Pressable key={t.id} style={styles.linkedRow} onPress={() => props.onLink(t.id, true)}>
-              <Text style={styles.compareTitle} numberOfLines={1}>
-                + {t.title}
-                {t.phase_id && props.phasesById.get(t.phase_id) ? ` (now in ${props.phasesById.get(t.phase_id)!.name})` : ''}
-              </Text>
-            </Pressable>
-          ))}
-          {shown.length === 0 && <Text style={styles.meta}>No open tasks match.</Text>}
-          <Pressable hitSlop={6} onPress={() => setPicking(false)} style={{ marginTop: 6 }}>
-            <Text style={styles.link}>Done linking</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <Pressable hitSlop={6} onPress={() => setPicking(true)} style={{ marginTop: 6 }}>
-          <Text style={styles.link}>+ Link tasks</Text>
-        </Pressable>
-      )}
+        {s.total > 0 && <Bar styles={styles} pct={s.done / s.total} color={phase.done ? c.textMuted : lv.color} />}
+      </Pressable>
 
-      <View style={[styles.chips, { marginTop: 12 }]}>
-        <Pressable style={[styles.chip, phase.done && styles.chipOn]} onPress={() => props.onSave({ done: !phase.done })}>
-          <Text style={[styles.chipText, phase.done && styles.chipOnText]}>{phase.done ? '✓ Phase done' : 'Mark phase done'}</Text>
-        </Pressable>
-        <Pressable style={styles.chip} onPress={props.onDelete}>
-          <Text style={[styles.chipText, { color: c.danger }]}>Delete</Text>
-        </Pressable>
-      </View>
+      {props.expanded && (
+        <View style={{ marginTop: 10 }}>
+          {fitLine && <Text style={styles.fit}>{fitLine}</Text>}
+          {props.linked.map((t) => (
+            <View key={t.id} style={styles.taskRow}>
+              <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={[styles.check, !isOpen(t) && styles.checkOn]}>
+                {!isOpen(t) && <Text style={styles.checkMark}>✓</Text>}
+              </Pressable>
+              <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
+                <Text style={[styles.taskTitle, !isOpen(t) && styles.doneText]} numberOfLines={1}>
+                  {t.title}
+                </Text>
+              </Pressable>
+              {isOpen(t) && t.estimate_hours != null && <Text style={styles.meta}>{fmtH(t.estimate_hours)}</Text>}
+              <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)} accessibilityLabel="Take out of this phase">
+                <Text style={styles.remove}>✕</Text>
+              </Pressable>
+            </View>
+          ))}
+
+          {linking ? (
+            <View style={{ marginTop: 6 }}>
+              <TextInput style={styles.input} value={search} onChangeText={setSearch} placeholder="Search" placeholderTextColor={c.textMuted} autoFocus />
+              {shown.map((t) => (
+                <Pressable key={t.id} style={styles.taskRow} onPress={() => props.onLink(t.id, true)}>
+                  <Text style={[styles.taskTitle, styles.linkColor]} numberOfLines={1}>
+                    ＋ {t.title}
+                  </Text>
+                </Pressable>
+              ))}
+              {shown.length === 0 && <Text style={[styles.meta, { paddingVertical: 6 }]}>No open tasks.</Text>}
+              <Pressable hitSlop={6} onPress={() => setLinking(false)} style={{ marginTop: 4 }}>
+                <Text style={styles.link}>Done</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.actions}>
+              <Pressable style={styles.chip} onPress={props.onNewTask}>
+                <Text style={styles.chipText}>＋ New task</Text>
+              </Pressable>
+              <Pressable style={styles.chip} onPress={() => setLinking(true)}>
+                <Text style={styles.chipText}>🔗 Add existing</Text>
+              </Pressable>
+            </View>
+          )}
+
+          <View style={styles.divider} />
+          <TextInput style={styles.input} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
+          <View style={styles.actions}>
+            <DateField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} />
+            <View style={{ flex: 1 }} />
+            <Pressable style={[styles.chip, phase.done && styles.chipOn]} onPress={() => props.onSave({ done: !phase.done })}>
+              <Text style={[styles.chipText, phase.done && styles.chipOnText]}>✓ Done</Text>
+            </Pressable>
+            <Pressable style={styles.chip} onPress={props.onDelete} accessibilityLabel="Delete phase">
+              <Text style={[styles.chipText, { color: c.danger }]}>🗑</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
     </View>
   );
 }
@@ -409,37 +601,87 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 64, width: '100%', maxWidth: 720, alignSelf: 'center' },
-    helper: { fontSize: 13, color: c.textSecondary, marginBottom: 10, lineHeight: 18 },
-    empty: { fontSize: 14, color: c.textMuted, marginVertical: 8 },
-    step: { fontSize: 17, fontWeight: '700', color: c.text, marginTop: 24, marginBottom: 4 },
-    card: { padding: 12, marginBottom: 14, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
-    cardHead: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    projectName: { flex: 1, fontSize: 17, fontWeight: '700', color: c.text },
-    nextBox: { marginTop: 4 },
-    warn: { fontSize: 13, color: c.danger, marginTop: 4, fontWeight: '500' },
-    taskTitle: { fontSize: 15, color: c.text, marginTop: 2 },
-    phase: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
-    phaseHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-    phaseName: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text },
-    doneText: { color: c.textMuted, textDecorationLine: 'line-through' },
-    metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 3 },
-    dot: { width: 10, height: 10, borderRadius: 5 },
+    bigTitle: { fontSize: 22, fontWeight: '700', color: c.text },
     meta: { fontSize: 12, color: c.textMuted },
-    badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
-    badgeText: { fontSize: 11, fontWeight: '600', color: c.text },
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
-    chip: { borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
-    chipOn: { backgroundColor: c.accent, borderColor: c.accent },
-    chipText: { fontSize: 13, color: c.text },
+    metaStrong: { fontSize: 13, fontWeight: '600', color: c.text },
+    link: { fontSize: 14, color: c.link, fontWeight: '600' },
+    linkColor: { color: c.link },
+    dot: { width: 10, height: 10, borderRadius: 5 },
+    chevron: { fontSize: 20, color: c.textMuted },
+    doneText: { color: c.textMuted, textDecorationLine: 'line-through' },
+    warn: { fontSize: 13, color: c.danger, marginTop: 4, fontWeight: '600' },
+
+    pills: { gap: 8, paddingBottom: 4 },
+    pill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 20,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      backgroundColor: c.surface,
+    },
+    pillText: { fontSize: 15, fontWeight: '600', color: c.text },
+    pillTextOn: { color: '#ffffff' },
+    dropdown: { marginTop: 8, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface, gap: 4 },
+    pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, paddingHorizontal: 12, borderRadius: 10, backgroundColor: c.surface },
+    pickName: { flex: 1, fontSize: 16, fontWeight: '600', color: c.text },
+
+    tiles: { flexDirection: 'row', gap: 8, marginTop: 14 },
+    tile: { flex: 1, padding: 12, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, minHeight: 84 },
+    tileLabel: { fontSize: 11, fontWeight: '600', color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.5 },
+    tileValue: { fontSize: 20, fontWeight: '700', color: c.text, marginTop: 4 },
+    tileSub: { fontSize: 12, color: c.textSecondary, marginTop: 4 },
+    barTrack: { height: 6, borderRadius: 3, backgroundColor: c.surfaceAlt, overflow: 'hidden', marginTop: 6 },
+    barFill: { height: 6, borderRadius: 3 },
+
+    nextCard: { marginTop: 12, padding: 14, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    nextCardWarn: { borderColor: c.danger },
+    nextHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    nextLabel: { fontSize: 11, fontWeight: '700', color: c.textMuted, letterSpacing: 0.5 },
+    nextTitle: { fontSize: 17, fontWeight: '600', color: c.text, marginTop: 6 },
+
+    timeline: { height: 60, marginTop: 18, marginBottom: 4 },
+    track: { position: 'absolute', left: 0, right: 0, top: 20, height: 4, borderRadius: 2, backgroundColor: c.surfaceAlt },
+    todayLine: { position: 'absolute', top: 10, width: 2, height: 24, marginLeft: -1, backgroundColor: c.link },
+    todayText: { position: 'absolute', top: -8, width: 50, marginLeft: -25, textAlign: 'center', fontSize: 11, fontWeight: '700', color: c.link },
+    marker: { position: 'absolute', top: 13, width: 60, marginLeft: -30, alignItems: 'center' },
+    markerDot: { width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: c.background, alignItems: 'center', justifyContent: 'center' },
+    markerCheck: { fontSize: 8, color: '#ffffff', fontWeight: '700' },
+    markerText: { position: 'absolute', top: 20, fontSize: 11, color: c.textSecondary, fontWeight: '600' },
+
+    sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 8 },
+    section: { fontSize: 17, fontWeight: '700', color: c.text },
+    emptyCard: { alignItems: 'center', padding: 24, borderRadius: 12, borderWidth: 1, borderStyle: 'dashed', borderColor: c.border },
+    emptyIcon: { fontSize: 28 },
+    emptyText: { fontSize: 15, fontWeight: '600', color: c.link, marginTop: 6 },
+
+    phaseCard: { padding: 14, marginBottom: 10, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderLeftWidth: 5 },
+    phaseTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    phaseName: { flex: 1, fontSize: 16, fontWeight: '700', color: c.text },
+    phaseMeta: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
+    badge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+    badgeText: { fontSize: 12, fontWeight: '700' },
+    fit: { fontSize: 12, color: c.textSecondary, marginBottom: 6 },
+
+    taskRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+    taskTitle: { flex: 1, fontSize: 15, color: c.text },
+    check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: c.border, alignItems: 'center', justifyContent: 'center' },
+    checkOn: { backgroundColor: '#059669', borderColor: '#059669' },
+    checkMark: { color: '#ffffff', fontSize: 12, fontWeight: '700' },
+    remove: { fontSize: 14, color: c.textMuted, paddingHorizontal: 2 },
+
+    divider: { height: StyleSheet.hairlineWidth, backgroundColor: c.border, marginVertical: 12 },
+    actions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 8 },
+    chip: { borderWidth: 1, borderColor: c.border, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: c.background },
+    chipOn: { backgroundColor: '#059669', borderColor: '#059669' },
+    chipText: { fontSize: 13, fontWeight: '500', color: c.text },
     chipOnText: { color: '#ffffff', fontWeight: '600' },
-    link: { fontSize: 13, color: c.link, fontWeight: '500' },
-    input: { fontSize: 15, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: c.border, color: c.text },
-    fieldLabel: { fontSize: 12, fontWeight: '600', color: c.textSecondary, marginTop: 12, marginBottom: 2 },
-    editor: { padding: 12, marginVertical: 8, borderRadius: 10, backgroundColor: c.background, borderWidth: 1, borderColor: c.border },
-    linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 },
-    compareTitle: { flex: 1, fontSize: 14, color: c.text },
-    otherRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
-    primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
+    input: { fontSize: 15, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: c.border, color: c.text, backgroundColor: c.background },
+    editor: { padding: 12, marginBottom: 10, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    primaryBtn: { backgroundColor: c.accent, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 7 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
   });
 }
