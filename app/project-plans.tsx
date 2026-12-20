@@ -17,6 +17,8 @@ import {
   nextActionCandidates,
   nextActionProblem,
   phaseStatuses,
+  phaseWeights,
+  projectProgress,
   updatePhase,
   type PhaseRiskLevel,
   type PhaseStatus,
@@ -228,6 +230,8 @@ export default function ProjectPlansScreen() {
   const doneTasks = projectStatuses.reduce((n, s) => n + s.done, 0);
   const totalTasks = projectStatuses.reduce((n, s) => n + s.total, 0);
   const hoursLeft = openStatuses.reduce((n, s) => n + s.remaining, 0);
+  const progress = projectProgress(projectPhases);
+  const weights = phaseWeights(projectPhases);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -257,6 +261,20 @@ export default function ProjectPlansScreen() {
               <Text style={styles.chevron}>＋</Text>
             </Pressable>
           ))}
+        </View>
+      )}
+
+      {/* project % done: typed in per phase, client's view is the one that counts */}
+      {projectPhases.length > 0 && (
+        <View style={styles.hero}>
+          <View style={styles.heroTop}>
+            <Text style={styles.heroPct}>{pctText(progress.client)}</Text>
+            <Text style={styles.heroLabel}>done · client</Text>
+            <View style={{ flex: 1 }} />
+            <Text style={styles.heroMine}>You {pctText(progress.mine)}</Text>
+          </View>
+          <DualBar styles={styles} client={progress.client} mine={progress.mine} color={project.color} big />
+          {Math.abs(progress.weightTotal - 100) > 0.5 && <Text style={styles.warnSmall}>Phase weights add up to {pctText(progress.weightTotal)}</Text>}
         </View>
       )}
 
@@ -323,6 +341,7 @@ export default function ProjectPlansScreen() {
         <PhaseCard
           key={s.phase.id}
           s={s}
+          weight={weights.get(s.phase.id) ?? 0}
           today={today}
           expanded={openPhase === s.phase.id}
           onToggle={() => setOpenPhase(openPhase === s.phase.id ? null : s.phase.id)}
@@ -459,6 +478,51 @@ function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; tod
   );
 }
 
+const pctText = (n: number) => `${Math.round(n)}%`;
+
+/** Client % (solid) over the user's own % (light) on one bar. */
+function DualBar({ styles, client, mine, color, big }: { styles: Styles; client: number; mine: number; color: string; big?: boolean }) {
+  const w = (n: number) => `${Math.max(0, Math.min(100, n))}%` as `${number}%`;
+  return (
+    <View style={[styles.barTrack, big && styles.barBig]}>
+      <View style={[styles.barLayer, { width: w(mine), backgroundColor: color, opacity: 0.3 }]} />
+      <View style={[styles.barLayer, { width: w(client), backgroundColor: color }]} />
+    </View>
+  );
+}
+
+/** Small "%" box, saved when leaving the field; empty = not set. */
+function PctField(props: { label: string; value: number | null; placeholder?: string; styles: Styles; c: ThemeColors; onSave: (v: number | null) => void }) {
+  const { styles } = props;
+  const [text, setText] = useState(props.value == null ? '' : String(props.value));
+  useEffect(() => setText(props.value == null ? '' : String(props.value)), [props.value]);
+  const save = () => {
+    const raw = text.trim().replace(',', '.').replace('%', '');
+    const v = raw === '' ? null : Math.max(0, Math.min(100, Number(raw)));
+    if (v !== null && Number.isNaN(v)) return setText(props.value == null ? '' : String(props.value));
+    if (v !== props.value) props.onSave(v);
+  };
+  return (
+    <View style={styles.pctField}>
+      <Text style={styles.pctLabel}>{props.label}</Text>
+      <View style={styles.pctBox}>
+        <TextInput
+          style={styles.pctInput}
+          value={text}
+          onChangeText={setText}
+          onBlur={save}
+          onSubmitEditing={save}
+          keyboardType="numeric"
+          placeholder={props.placeholder ?? '–'}
+          placeholderTextColor={props.c.textMuted}
+          selectTextOnFocus
+        />
+        <Text style={styles.pctSuffix}>%</Text>
+      </View>
+    </View>
+  );
+}
+
 function WeekField({ value, onChange, styles }: { value: string; onChange: (key: string) => void; styles: Styles }) {
   const fri = fridayOf(value);
   return (
@@ -500,6 +564,7 @@ function NewPhase(props: { styles: Styles; c: ThemeColors; onSave: (name: string
 
 function PhaseCard(props: {
   s: PhaseStatus;
+  weight: number;
   today: string;
   expanded: boolean;
   onToggle: () => void;
@@ -509,7 +574,7 @@ function PhaseCard(props: {
   c: ThemeColors;
   onOpenTask: (id: string) => void;
   onNewTask: () => void;
-  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done'>>) => void;
+  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
   onLink: (taskId: string, link: boolean) => void;
   onToggleTask: (t: Task) => void;
   onDelete: () => void;
@@ -536,6 +601,10 @@ function PhaseCard(props: {
       { text: 'Finish', onPress: () => props.onSave({ done: true }) },
     ]);
   };
+  // A suggestion only: share of the phase's estimated hours already done.
+  const est = props.linked.reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
+  const estDone = props.linked.filter((t) => !isOpen(t)).reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
+  const taskPct = est > 0 ? Math.round((estDone / est) * 100) : s.total ? Math.round((s.done / s.total) * 100) : null;
   const fitLine =
     !phase.done && s.level !== 'overdue' && s.level !== 'no_tasks'
       ? `${fmtH(s.remaining)} of work · ${fmtH(s.capacity)} free until then${s.noEstimate ? ` · ${s.noEstimate} without estimate` : ''}`
@@ -557,13 +626,16 @@ function PhaseCard(props: {
           <Text style={styles.meta}>{weekRange(phase.target_date)}</Text>
           {!phase.done && <Text style={styles.meta}>{whenText(props.today, phase.target_date)}</Text>}
           <View style={{ flex: 1 }} />
-          {s.total > 0 && (
-            <Text style={styles.meta}>
-              {s.done}/{s.total}
-            </Text>
-          )}
+          <View style={styles.weightPill}>
+            <Text style={styles.weightPillText}>{pctText(props.weight)} of project</Text>
+          </View>
         </View>
-        {s.total > 0 && <Bar styles={styles} pct={s.done / s.total} color={phase.done ? c.textMuted : lv.color} />}
+        <View style={styles.pctRow}>
+          <View style={{ flex: 1 }}>
+            <DualBar styles={styles} client={phase.client_pct ?? 0} mine={phase.my_pct ?? 0} color={phase.done ? c.textMuted : lv.color} />
+          </View>
+          <Text style={styles.pctText}>{phase.client_pct == null ? '–' : pctText(phase.client_pct)}</Text>
+        </View>
       </Pressable>
 
       {props.expanded && (
@@ -613,7 +685,19 @@ function PhaseCard(props: {
           )}
 
           <View style={styles.divider} />
-          <TextInput style={styles.input} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
+          <View style={styles.pctFields}>
+            <PctField label="Weight" value={phase.weight} placeholder={pctText(props.weight)} styles={styles} c={c} onSave={(v) => props.onSave({ weight: v })} />
+            <PctField label="Client" value={phase.client_pct} styles={styles} c={c} onSave={(v) => props.onSave({ client_pct: v })} />
+            <PctField label="You" value={phase.my_pct} styles={styles} c={c} onSave={(v) => props.onSave({ my_pct: v })} />
+          </View>
+          {taskPct != null && (
+            <Pressable hitSlop={6} onPress={() => props.onSave({ my_pct: taskPct })} style={{ marginTop: 6 }}>
+              <Text style={styles.meta}>
+                Tasks say {taskPct}% · <Text style={styles.linkColor}>use for "You"</Text>
+              </Text>
+            </Pressable>
+          )}
+          <TextInput style={[styles.input, { marginTop: 12 }]} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
           <View style={styles.actions}>
             <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} styles={styles} />
           </View>
@@ -670,6 +754,24 @@ function createStyles(c: ThemeColors) {
     tileSub: { fontSize: 12, color: c.textSecondary, marginTop: 4 },
     barTrack: { height: 6, borderRadius: 3, backgroundColor: c.surfaceAlt, overflow: 'hidden', marginTop: 6 },
     barFill: { height: 6, borderRadius: 3 },
+    barBig: { height: 12, borderRadius: 6, marginTop: 10 },
+    barLayer: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 6 },
+    hero: { marginTop: 14, padding: 16, borderRadius: 14, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    heroTop: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
+    heroPct: { fontSize: 40, fontWeight: '800', color: c.text },
+    heroLabel: { fontSize: 13, fontWeight: '600', color: c.textSecondary },
+    heroMine: { fontSize: 15, fontWeight: '600', color: c.textSecondary },
+    warnSmall: { fontSize: 12, color: c.warning, marginTop: 8, fontWeight: '600' },
+    weightPill: { borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2, backgroundColor: c.surfaceAlt },
+    weightPillText: { fontSize: 11, fontWeight: '600', color: c.textSecondary },
+    pctRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+    pctText: { fontSize: 15, fontWeight: '700', color: c.text, minWidth: 40, textAlign: 'right', marginTop: 6 },
+    pctFields: { flexDirection: 'row', gap: 10 },
+    pctField: { flex: 1 },
+    pctLabel: { fontSize: 11, fontWeight: '600', color: c.textMuted, textTransform: 'uppercase', letterSpacing: 0.5, marginBottom: 4 },
+    pctBox: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: c.border, borderRadius: 8, backgroundColor: c.background, paddingHorizontal: 10 },
+    pctInput: { flex: 1, fontSize: 16, fontWeight: '600', paddingVertical: 8, color: c.text, minWidth: 0 },
+    pctSuffix: { fontSize: 14, color: c.textMuted },
 
     nextCard: { marginTop: 12, padding: 14, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     nextCardWarn: { borderColor: c.danger },

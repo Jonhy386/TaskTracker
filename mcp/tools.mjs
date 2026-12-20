@@ -1325,6 +1325,9 @@ export function registerTools(server, { rest, userId }) {
       name: ph.name,
       target_date: ph.target_date,
       done: !!ph.done,
+      weight: ph.weight == null ? null : Number(ph.weight),
+      client_pct: ph.client_pct == null ? null : Number(ph.client_pct),
+      my_pct: ph.my_pct == null ? null : Number(ph.my_pct),
       risk: level,
       risk_text: RISK_TEXT[level],
       progress: { done: linked.filter((t) => t.status === 'done').length, total: linked.length },
@@ -1334,6 +1337,17 @@ export function registerTools(server, { rest, userId }) {
       hours_due_by_target_overall: committed,
       tasks: linked.map((t) => ({ id: t.id, title: t.title, status: t.status, estimate_hours: currentEstimate(t), hours_left: hoursLeftOf(t) })),
     };
+  }
+
+  // Same as projectProgress in lib/projectPlan.ts: phases without a weight share
+  // what's left of 100% evenly; % done is always typed in by João, never computed.
+  function projectProgressOf(phases) {
+    const set = phases.filter((p) => p.weight != null);
+    const unset = phases.filter((p) => p.weight == null);
+    const left = Math.max(0, 100 - set.reduce((s, p) => s + Number(p.weight), 0));
+    const wt = (p) => (p.weight != null ? Number(p.weight) : unset.length ? left / unset.length : 0);
+    const sum = (key) => Math.round(phases.reduce((s, p) => s + (wt(p) * Number(p[key] ?? 0)) / 100, 0) * 10) / 10;
+    return { client_pct: sum('client_pct'), my_pct: sum('my_pct'), weights_total: Math.round(phases.reduce((s, p) => s + wt(p), 0) * 10) / 10 };
   }
 
   // Same as nextActionProblem in lib/projectPlan.ts.
@@ -1351,7 +1365,7 @@ export function registerTools(server, { rest, userId }) {
     'get_project_plan',
     {
       description:
-        "Project management view of the projects João manages (managed = \"I'm managing a project here\"): each one's next action (flagged when missing, finished or waiting on someone, as in the Friday review) and its macro plan: phases with target dates (not ordered), progress of linked tasks, and the deadline risk: hours left on the phase's open tasks (estimate minus logged) vs João's work hours from today to the target date (work days minus holidays, days off, meetings and the daily buffer). risk: ok / tight (everything due by that date together doesn't fit) / at_risk (the phase alone doesn't fit) / overdue / done / no_tasks. Pass project for one project (also works if it isn't managed yet, to see its phases).",
+        "Project management view of the projects João manages (managed = \"I'm managing a project here\"): each one's next action (flagged when missing, finished or waiting on someone, as in the Friday review) and its macro plan: phases with target dates (not ordered), progress of linked tasks, and the deadline risk: hours left on the phase's open tasks (estimate minus logged) vs João's work hours from today to the target date (work days minus holidays, days off, meetings and the daily buffer). risk: ok / tight (everything due by that date together doesn't fit) / at_risk (the phase alone doesn't fit) / overdue / done / no_tasks. Each phase also has a weight (% of the project; unset phases share what's left evenly), client_pct (% done as the client sees it, the one that gets paid) and my_pct (João's own view), all typed in by João, never computed from tasks; progress gives the project totals (sum of weight x %). Pass project for one project (also works if it isn't managed yet, to see its phases).",
       inputSchema: { project: z.string().optional().describe('Project id, name, alias or workspace folder; default all managed projects') },
       annotations: readOnly,
     },
@@ -1366,6 +1380,7 @@ export function registerTools(server, { rest, userId }) {
           name: p.name,
           managed: !!p.managed,
           next_action: p.managed ? nextActionOf(p, ctx.tasks) : null,
+          progress: projectProgressOf(ctx.phases.filter((ph) => ph.project_id === p.id)),
           phases: ctx.phases.filter((ph) => ph.project_id === p.id).map((ph) => phaseStatus(ph, ctx, today)),
         })),
       };
@@ -1427,23 +1442,29 @@ export function registerTools(server, { rest, userId }) {
   server.registerTool(
     'update_phase',
     {
-      description: "Change a phase of a project's macro plan: name, target date, done, or which tasks belong to it. Phases can't be deleted from here (João can in the app).",
+      description: "Change a phase of a project's macro plan: name, target date, done, weight / client % / my % (manual progress), or which tasks belong to it. Phases can't be deleted from here (João can in the app). Only set the percentages when João gives them.",
       inputSchema: {
         id: z.string(),
         name: z.string().min(1).max(120).optional(),
         target_date: dateSchema.optional(),
         done: z.boolean().optional().describe('Phase finished'),
+        weight: z.number().min(0).max(100).nullable().optional().describe('% of the whole project this phase is worth; null = share what is left evenly'),
+        client_pct: z.number().min(0).max(100).nullable().optional().describe("% done as the client sees it (the one that gets paid)"),
+        my_pct: z.number().min(0).max(100).nullable().optional().describe("% done in João's own view"),
         add_task_ids: z.array(z.string()).optional().describe('Link these tasks (same project) to the phase'),
         remove_task_ids: z.array(z.string()).optional().describe('Unlink these tasks from the phase'),
       },
       annotations: write,
     },
-    safe(async ({ id, name, target_date, done, add_task_ids, remove_task_ids }) => {
+    safe(async ({ id, name, target_date, done, weight, client_pct, my_pct, add_task_ids, remove_task_ids }) => {
       const ph = await checkPhase(id);
       const patch = {};
       if (name !== undefined) patch.name = name.trim();
       if (target_date !== undefined) patch.target_date = target_date;
       if (done !== undefined) patch.done = done;
+      if (weight !== undefined) patch.weight = weight;
+      if (client_pct !== undefined) patch.client_pct = client_pct;
+      if (my_pct !== undefined) patch.my_pct = my_pct;
       let row = ph;
       if (Object.keys(patch).length) [row] = await rest('PATCH', `project_phases?id=eq.${enc(id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
       if (add_task_ids?.length) await linkTasksToPhase(row, add_task_ids);
