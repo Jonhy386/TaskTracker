@@ -504,6 +504,17 @@ function PhaseCard(props: {
   const saveName = () => {
     if (name.trim() && name.trim() !== phase.name) props.onSave({ name: name.trim() });
   };
+  // Finishing a phase is a real decision (it drops out of the risk check), so
+  // confirm it while tasks are still open, and label it so it can't be read as
+  // "done editing".
+  const openCount = props.linked.filter(isOpen).length;
+  const finishOrReopen = () => {
+    if (phase.done || openCount === 0) return props.onSave({ done: !phase.done });
+    showAlert(`Finish "${phase.name}"?`, `${openCount} task${openCount === 1 ? ' is' : 's are'} still open.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Finish', onPress: () => props.onSave({ done: true }) },
+    ]);
+  };
   const fitLine =
     !phase.done && s.level !== 'overdue' && s.level !== 'no_tasks'
       ? `${fmtH(s.remaining)} of work · ${fmtH(s.capacity)} free until then${s.noEstimate ? ` · ${s.noEstimate} without estimate` : ''}`
@@ -565,7 +576,7 @@ function PhaseCard(props: {
               ))}
               {shown.length === 0 && <Text style={[styles.meta, { paddingVertical: 6 }]}>No open tasks.</Text>}
               <Pressable hitSlop={6} onPress={() => setLinking(false)} style={{ marginTop: 4 }}>
-                <Text style={styles.link}>Done</Text>
+                <Text style={styles.link}>Close</Text>
               </Pressable>
             </View>
           ) : (
@@ -584,8 +595,8 @@ function PhaseCard(props: {
           <View style={styles.actions}>
             <DateField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} />
             <View style={{ flex: 1 }} />
-            <Pressable style={[styles.chip, phase.done && styles.chipOn]} onPress={() => props.onSave({ done: !phase.done })}>
-              <Text style={[styles.chipText, phase.done && styles.chipOnText]}>✓ Done</Text>
+            <Pressable style={styles.chip} onPress={finishOrReopen}>
+              <Text style={styles.chipText}>{phase.done ? '↩ Reopen phase' : '🏁 Finish phase'}</Text>
             </Pressable>
             <Pressable style={styles.chip} onPress={props.onDelete} accessibilityLabel="Delete phase">
               <Text style={[styles.chipText, { color: c.danger }]}>🗑</Text>
