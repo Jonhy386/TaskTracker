@@ -3,6 +3,7 @@
 import { isMeeting, isRepeatingTask, meetingHours, movedDates, movedFrom, occurrenceKey, occursOn, repeatingTaskDueOn } from './meetings';
 import type { Project, ProjectPriority, Task } from './types';
 import { toDateKey, workWeek, type WorkSettings } from './workCalendar';
+import { currentEstimate } from './estimate';
 
 export type PlanRule = 'due_date' | 'project_priority' | 'in_progress' | 'oldest' | 'shortest';
 
@@ -77,7 +78,7 @@ function addDaysTo(dateKey: string, n: number): Date {
 }
 
 export function remainingHours(task: Task): number {
-  return round((task.estimate_hours ?? 0) - task.total_time_seconds / 3600);
+  return round((currentEstimate(task) ?? 0) - task.total_time_seconds / 3600);
 }
 
 function comparator(rule: PlanRule, projects: Map<string, Project>) {
@@ -173,7 +174,7 @@ export function planWeek(opts: {
   const overEstimate: string[] = [];
   const plannable: Task[] = [];
   for (const t of candidates) {
-    if (t.estimate_hours == null) missingEstimate.push(t.id);
+    if (currentEstimate(t) == null) missingEstimate.push(t.id);
     else if (!isRepeatingTask(t) && remainingHours(t) <= 0) overEstimate.push(t.id);
     else plannable.push(t);
   }
@@ -348,7 +349,7 @@ export function withRemainingHours<P extends { days: PlanDay[]; overflow: PlanIt
   const trims = (item: PlanItem): Task | null => {
     if (item.meeting || item.occurrence) return null;
     const t = byId.get(item.task_id);
-    if (!t || t.estimate_hours == null || isMeeting(t) || isRepeatingTask(t)) return null;
+    if (!t || currentEstimate(t) == null || isMeeting(t) || isRepeatingTask(t)) return null;
     if (t.status !== 'not_started' && t.status !== 'in_progress') return null;
     return t;
   };

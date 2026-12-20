@@ -48,6 +48,7 @@ import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
 import { CategoryPicker, EstimateHint } from '../../components/CategoryPicker';
+import { currentEstimate, estimateFields } from '../../lib/estimate';
 import { TaskProjectPlan } from '../../components/TaskProjectPlan';
 import { effectiveCategory } from '../../lib/categories';
 import { dueDateAllowed } from '../../lib/meetings';
@@ -118,7 +119,8 @@ export function TaskDetail({
       setDescription(taskRow.description ?? '');
       setProjectId(taskRow.project_id);
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
-      setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
+      const est = currentEstimate(taskRow);
+      setEstimate(est != null ? String(est) : '');
       setCategory(taskRow.category ?? null);
       setMeeting(draftFromTask(taskRow));
       setWaitingOn(taskRow.waiting_on ?? '');
@@ -224,7 +226,7 @@ export function TaskDetail({
     const waiting = !isMtg && waitingOn.trim() ? waitingOn.trim() : null;
     await updateTask(db, task!.id, {
       ...meetingResult.fields,
-      estimate_hours: estimateHours,
+      ...(meeting.type === 'meeting' ? { estimate_hours: null, revised_estimate_hours: null } : estimateFields(task!, estimateHours)),
       // Personal tasks carry no category (moving a task to a personal project clears it).
       category: projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : isMtg ? task!.category ?? null : category,
       title: title.trim(),
@@ -531,9 +533,11 @@ export function TaskDetail({
               {task.start_date && <Text style={styles.metaText}>Not before {formatDateDMY(task.start_date)}</Text>}
             </>
           )}
-          {task.estimate_hours != null && (
+          {currentEstimate(task) != null && (
             <Text style={styles.metaText}>
-              Estimate {formatHours(task.estimate_hours)} · logged {formatDuration(task.total_time_seconds)}
+              Estimate {formatHours(currentEstimate(task)!)}
+              {task.revised_estimate_hours != null && task.estimate_hours != null ? ` (was ${formatHours(task.estimate_hours)})` : ''} · logged{' '}
+              {formatDuration(task.total_time_seconds)}
             </Text>
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>

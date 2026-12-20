@@ -251,3 +251,7 @@ alter table user_settings add column if not exists categories text[]; -- seeded 
 
 -- See migrations/2026-12-ideas-done.sql: ideas.done_at (null = open; set = done, hidden by default).
 alter table ideas add column if not exists done_at timestamptz;
+
+-- See migrations/2026-12-revised-estimate.sql: tasks.revised_estimate_hours (updated
+-- estimate once time is logged; widget_now() uses it).
+alter table tasks add column if not exists revised_estimate_hours numeric;

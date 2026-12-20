@@ -39,6 +39,7 @@ import { TaskDetail } from "./task/[id]";
 import { TasksDesktop } from "../components/desktop/TasksDesktop";
 import { completeTask } from "../lib/taskActions";
 import { checklistProgress } from "../lib/checklist";
+import { currentEstimate } from "../lib/estimate";
 
 type StatusFilter = TaskStatus | "waiting" | null;
 
@@ -308,8 +309,8 @@ function TasksMobile() {
                             : ""}
                     {item.task_type === "meeting"
                       ? ""
-                      : item.estimate_hours != null
-                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(item.estimate_hours)}`
+                      : currentEstimate(item) != null
+                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(currentEstimate(item)!)}`
                       : item.total_time_seconds > 0
                         ? ` · ${formatDuration(item.total_time_seconds)}`
                         : ""}

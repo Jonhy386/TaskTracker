@@ -30,6 +30,7 @@ import type { Project, Task } from '../lib/types';
 import { useSession } from '../lib/useSession';
 import { fromDateKey, toDateKey, type WorkSettings } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
+import { currentEstimate } from '../lib/estimate';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -578,7 +579,7 @@ function PhaseCard(props: {
                   {t.title}
                 </Text>
               </Pressable>
-              {isOpen(t) && t.estimate_hours != null && <Text style={styles.meta}>{fmtH(t.estimate_hours)}</Text>}
+              {isOpen(t) && currentEstimate(t) != null && <Text style={styles.meta}>{fmtH(currentEstimate(t)!)}</Text>}
               <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)} accessibilityLabel="Take out of this phase">
                 <Text style={styles.remove}>✕</Text>
               </Pressable>
