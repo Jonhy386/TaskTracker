@@ -216,6 +216,9 @@ export async function updateTask(
     const kind = (await db.getFirstAsync<{ kind: string }>('SELECT kind FROM projects WHERE id = ?', merged.project_id))?.kind;
     if (current && !dueDateAllowed(merged, kind)) fields = { ...fields, due_date: null };
   }
+  // Someone else's task is a reminder only: never categorised, estimated or planned.
+  const others = fields.assignee !== undefined ? !!fields.assignee?.trim() : isOthers((await getTask(db, id)) ?? {});
+  if (others) fields = { ...fields, category: null, estimate_hours: null, revised_estimate_hours: null, pinned_week: null };
   if (fields.project_id && fields.phase_id === undefined) {
     // A phase belongs to one project: moving the task drops the link.
     const current = await getTask(db, id);

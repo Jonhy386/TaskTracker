@@ -268,7 +268,7 @@ export function registerTools(server, { rest, userId }) {
     'list_tasks',
     {
       description:
-        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal. Tasks with an assignee are done by someone else: reminders only (no time, planning or estimates).",
+        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal. Tasks someone else does (assignee) are left out unless include_others: they're project-management reminders only (no time, planning, estimates or category) and never count anywhere.",
       inputSchema: {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
         status: z.enum(STATUSES).optional(),
@@ -276,11 +276,13 @@ export function registerTools(server, { rest, userId }) {
         category: z.string().optional().describe("Only tasks in this category (case-insensitive), e.g. 'Configuration'"),
         unclassified: z.boolean().optional().describe('Only work tasks with no category yet (personal tasks never get a category; meetings and meeting follow-ups excluded, they count as Meeting / Minutes / Meeting prep)'),
         include_personal: z.boolean().optional().describe('Also include tasks of personal projects (default false; ignored with unclassified). Naming a personal project in `project` shows its tasks anyway.'),
+        include_others: z.boolean().optional().describe("Also include tasks someone else does (assignee set; default false, ignored with unclassified or category). They're reminders for project management only and never count anywhere."),
       },
       annotations: readOnly,
     },
-    safe(async ({ project, status, include_finished, category, unclassified, include_personal }) => {
+    safe(async ({ project, status, include_finished, category, unclassified, include_personal, include_others }) => {
       let q = `tasks?user_id=eq.${await userId()}&select=*&order=created_at.desc`;
+      if (!include_others || unclassified || category) q += `&assignee=is.null`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
       else if (!include_personal || unclassified) {
         const personal = (await listProjects()).filter((p) => p.kind === 'personal').map((p) => enc(p.id));
@@ -422,7 +424,10 @@ export function registerTools(server, { rest, userId }) {
       if (patch.category !== undefined) patch.category = await resolveCategory(patch.category);
       if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
       if (patch.assignee !== undefined) patch.assignee = patch.assignee?.trim() || null;
-      if (patch.assignee) patch.pinned_week = null; // someone else's: never planned
+      const others = patch.assignee !== undefined ? !!patch.assignee : !!current.assignee?.trim();
+      if (others && (changes.category || changes.estimate_hours)) throw new Error("Someone else's task: it takes no category or estimate.");
+      // Someone else's task: a reminder only, never planned, estimated or categorised.
+      if (others) Object.assign(patch, { pinned_week: null, category: null, estimate_hours: null, revised_estimate_hours: null });
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
@@ -686,7 +691,7 @@ export function registerTools(server, { rest, userId }) {
     },
     safe(async () => {
       const [all, list, projects] = await Promise.all([
-        rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&select=category,task_type,link_kind,project_id`),
+        rest('GET', `tasks?user_id=eq.${await userId()}&status=neq.cancelled&assignee=is.null&select=category,task_type,link_kind,project_id`),
         categoryList(),
         listProjects(),
       ]);
@@ -783,7 +788,7 @@ export function registerTools(server, { rest, userId }) {
     safe(async ({ since, project }) => {
       const uid = await userId();
       const from = since ?? new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
-      let q = `tasks?user_id=eq.${uid}&status=eq.done&estimate_hours=gt.0&total_time_seconds=gt.0&task_type=neq.meeting&select=id,title,project_id,category,task_type,link_kind,repeat_days,estimate_hours,total_time_seconds,updated_at`;
+      let q = `tasks?user_id=eq.${uid}&status=eq.done&estimate_hours=gt.0&total_time_seconds=gt.0&task_type=neq.meeting&assignee=is.null&select=id,title,project_id,category,task_type,link_kind,repeat_days,estimate_hours,total_time_seconds,updated_at`;
       if (project) q += `&project_id=eq.${enc((await resolveProject(project)).id)}`;
       const [rows, projects] = await Promise.all([rest('GET', q), listProjects()]);
       const personal = new Set(projects.filter((p) => p.kind === 'personal').map((p) => p.id));
@@ -1157,7 +1162,7 @@ export function registerTools(server, { rest, userId }) {
     const cutoffIso = new Date(cutoff).toISOString();
     const [projects, open, plans] = await Promise.all([
       listProjects(),
-      rest('GET', `tasks?user_id=eq.${uid}&status=in.(not_started,in_progress)&task_type=eq.task&repeat_days=is.null&created_at=lt.${enc(cutoffIso)}&updated_at=lt.${enc(cutoffIso)}&select=*`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=in.(not_started,in_progress)&task_type=eq.task&repeat_days=is.null&assignee=is.null&created_at=lt.${enc(cutoffIso)}&updated_at=lt.${enc(cutoffIso)}&select=*`),
       rest('GET', `week_plans?user_id=eq.${uid}&week_start=gte.${thisWeek}&select=days`),
     ]);
     const work = new Map(projects.filter((p) => p.kind !== 'personal' && !p.is_closed).map((p) => [p.id, p]));
