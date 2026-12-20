@@ -32,7 +32,7 @@ import { getCachedWeekPlan, loadWeekPlan } from '../lib/weekPlans';
 import { currentEstimate } from '../lib/estimate';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dateTag = (k: string) => `${Number(k.slice(8, 10))}/${MONTHS[Number(k.slice(5, 7)) - 1]}`;
+const dateTag = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
 const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 
