@@ -78,6 +78,21 @@ export async function closeProject(db: SQLiteDatabase, projectId: string): Promi
 
 // --- Tasks ---
 
+/**
+ * Task columns plus `blocked`: 1 while any task it waits for (waits_for, set in
+ * Project plans) is still open. Blocked tasks stay out of Today and Plan my week.
+ */
+export const TASK_COLS = `*, EXISTS (SELECT 1 FROM tasks d WHERE tasks.waits_for IS NOT NULL AND d.status IN ('not_started', 'in_progress')
+  AND (',' || tasks.waits_for || ',') LIKE ('%,' || d.id || ',%')) AS blocked`;
+/** Waiting for another task that is still open (see TASK_COLS). */
+export const isBlocked = (t: Pick<Task, 'blocked'>) => !!t.blocked;
+/** Ids in a task's waits_for. */
+export const waitsForIds = (t: Pick<Task, 'waits_for'>) =>
+  (t.waits_for ?? '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
 /** SQL: the task is mine (not someone else's). */
 export const NOT_OTHERS = "(assignee IS NULL OR TRIM(assignee) = '')";
 /** Someone else does this task: a reminder only (no time, planning or estimates). */
@@ -86,7 +101,7 @@ export const isOthers = (t: Pick<Task, 'assignee'>) => !!t.assignee?.trim();
 /** Open tasks someone else does, for reminders. */
 export async function listOthersTasks(db: SQLiteDatabase): Promise<Task[]> {
   return db.getAllAsync<Task>(
-    `SELECT * FROM tasks WHERE NOT ${NOT_OTHERS} AND status IN ('not_started', 'in_progress')
+    `SELECT ${TASK_COLS} FROM tasks WHERE NOT ${NOT_OTHERS} AND status IN ('not_started', 'in_progress')
      ORDER BY due_date IS NULL, due_date ASC, created_at DESC`
   );
 }
@@ -117,21 +132,21 @@ export async function listTasks(
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db.getAllAsync<Task>(
-    `SELECT * FROM tasks ${where} ORDER BY due_date IS NULL, due_date ASC, created_at DESC`,
+    `SELECT ${TASK_COLS} FROM tasks ${where} ORDER BY due_date IS NULL, due_date ASC, created_at DESC`,
     ...params
   );
 }
 
 export async function listPendingTasksWithDueDate(db: SQLiteDatabase): Promise<Task[]> {
   return db.getAllAsync<Task>(
-    `SELECT * FROM tasks
+    `SELECT ${TASK_COLS} FROM tasks
      WHERE due_date IS NOT NULL AND status IN ('not_started', 'in_progress') AND ${NOT_OTHERS}
      ORDER BY due_date ASC`
   );
 }
 
 export async function getTask(db: SQLiteDatabase, id: string): Promise<Task | null> {
-  return db.getFirstAsync<Task>('SELECT * FROM tasks WHERE id = ?', id);
+  return db.getFirstAsync<Task>(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
 }
 
 export async function createTask(
@@ -207,7 +222,7 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'revised_estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id' | 'assignee'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'revised_estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id' | 'assignee' | 'waits_for'>>
 ): Promise<void> {
   if (fields.due_date) {
     // Personal projects don't take due dates (see dueDateAllowed).

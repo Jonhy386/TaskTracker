@@ -128,14 +128,15 @@ function TodayMobile() {
     setWeek(
       [...weekIds]
         .map((id) => byId.get(id))
-        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !due.some((d) => d.id === t.id))
+        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !t.blocked && !due.some((d) => d.id === t.id))
     );
     // Done = finished task, or every occurrence of a repeating task planned today ticked done.
     const doneToday = (t: Task) =>
       isFinished(t) || items.filter((i) => i.task_id === t.id).every((i) => occurrenceDone(t, i.occurrence));
     setDoneCount(planned.filter(doneToday).length);
     // Blocked on someone else: not "up next"; once its date comes, it's to chase.
-    setUpNext([...planned.filter((t) => !doneToday(t)), ...due].filter((t) => !t.waiting_on));
+    // Waits for another task that isn't done yet: hidden until it unlocks.
+    setUpNext([...planned.filter((t) => !doneToday(t)), ...due].filter((t) => !t.waiting_on && !t.blocked));
     setChase(
       allTasks
         .filter((t) => !isFinished(t) && !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)

@@ -408,6 +408,7 @@ export function registerTools(server, { rest, userId }) {
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: preparation hours (null/0 = none)'),
         phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does it (their name); null = back to the user. Someone else's tasks are reminders only (no time, planning or estimates)."),
+        waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same project, mine or someone else\'s) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
       },
       annotations: write,
     },
@@ -428,6 +429,14 @@ export function registerTools(server, { rest, userId }) {
       if (others && (changes.category || changes.estimate_hours)) throw new Error("Someone else's task: it takes no category or estimate.");
       // Someone else's task: a reminder only, never planned, estimated or categorised.
       if (others) Object.assign(patch, { pinned_week: null, category: null, estimate_hours: null, revised_estimate_hours: null });
+      if (patch.waits_for !== undefined) {
+        const ids = [...new Set(patch.waits_for ?? [])].filter((x) => x !== task_id);
+        for (const id of ids) {
+          const dep = await getOne('tasks', id);
+          if (dep.project_id !== current.project_id) throw new Error(`"${dep.title}" is in another project: a task can only wait for tasks of its own project.`);
+        }
+        patch.waits_for = ids.length ? ids.join(',') : null;
+      }
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
       if (project) patch.project_id = target.id;
       if (patch.due_date && target) checkDueDate(target, { ...current, ...patch });
