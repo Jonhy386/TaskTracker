@@ -248,6 +248,7 @@ alter table user_settings add column if not exists categories text[]; -- seeded 
 -- projects.next_action_task_id, project_phases, tasks.phase_id,
 -- weekly_objectives.phase_id.
 -- See migrations/2026-12-objective-colors.sql: objective status is achieved / in_progress / blocked.
+-- See migrations/2026-12-slipped-tasks.sql: week_plan_baselines.slip_decisions (Friday review "Slipped" step).
 
 -- See migrations/2026-12-ideas-done.sql: ideas.done_at (null = open; set = done, hidden by default).
 alter table ideas add column if not exists done_at timestamptz;
