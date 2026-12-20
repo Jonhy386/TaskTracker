@@ -163,6 +163,7 @@ export function planWeek(opts: {
     (t) =>
       !isMeeting(t) &&
       !t.waiting_on && // blocked on someone else: nothing to plan until it arrives
+      !t.assignee?.trim() && // someone else does it: a reminder only
       (t.status === 'not_started' || t.status === 'in_progress') &&
       projectMap.get(t.project_id)?.kind === 'work' &&
       !projectMap.get(t.project_id)?.is_closed

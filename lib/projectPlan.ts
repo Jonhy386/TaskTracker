@@ -252,7 +252,8 @@ export function phaseStatuses(opts: {
   const today = opts.today ?? toDateKey(new Date());
   const projectsById = new Map(projects.map((p) => [p.id, p]));
   const phasesById = new Map(phases.map((p) => [p.id, p]));
-  const work = tasks.filter((t) => !isMeeting(t) && !isRepeatingTask(t));
+  // Someone else's tasks are reminders only: they don't count toward risk or progress.
+  const work = tasks.filter((t) => !isMeeting(t) && !isRepeatingTask(t) && !t.assignee?.trim());
   const byPhase = new Map<string, Task[]>();
   for (const t of work) {
     if (!t.phase_id || !phasesById.has(t.phase_id)) continue;

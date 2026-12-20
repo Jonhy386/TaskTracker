@@ -256,3 +256,7 @@ alter table ideas add column if not exists done_at timestamptz;
 -- See migrations/2026-12-revised-estimate.sql: tasks.revised_estimate_hours (updated
 -- estimate once time is logged; widget_now() uses it).
 alter table tasks add column if not exists revised_estimate_hours numeric;
+
+-- See migrations/2026-12-others-tasks.sql: tasks.assignee (someone else does it;
+-- null = me). Reminders only: widget_now() skips them.
+alter table tasks add column if not exists assignee text;
