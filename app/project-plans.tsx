@@ -27,7 +27,7 @@ import {
 import { isoWeek } from '../lib/planEmail';
 import { PhasePicker, phasePath } from '../components/PhasePicker';
 import { createTask, listOthersTasks, listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
-import { OthersSection } from '../components/OthersTasks';
+import { AssigneeChip, OthersSection } from '../components/OthersTasks';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
@@ -275,6 +275,7 @@ export default function ProjectPlansScreen() {
         linked={tasks
           .filter((t) => t.phase_id === id && t.status !== 'cancelled' && !isMeeting(t))
           .sort((a, b) => Number(!isOpen(a)) - Number(!isOpen(b)))}
+        others={othersTasks.filter((t) => t.phase_id === id)}
         candidates={tasks.filter((t) => t.project_id === project!.id && isOpen(t) && !isMeeting(t) && !isRepeatingTask(t) && t.phase_id !== id)}
         styles={styles}
         c={c}
@@ -746,6 +747,8 @@ function PhaseCard(props: {
   expanded: boolean;
   onToggle: () => void;
   linked: Task[];
+  /** Someone else's open tasks in this phase: shown with their name chip, never counted. */
+  others: Task[];
   candidates: Task[];
   styles: Styles;
   c: ThemeColors;
@@ -870,6 +873,17 @@ function PhaseCard(props: {
               <Pressable hitSlop={8} onPress={() => props.onLink(t.id, false)} accessibilityLabel="Take out of this phase">
                 <Text style={styles.remove}>✕</Text>
               </Pressable>
+            </View>
+          ))}
+          {props.others.map((t) => (
+            <View key={t.id} style={styles.taskRow}>
+              <Pressable hitSlop={8} onPress={() => props.onToggleTask(t)} style={styles.check} />
+              <Pressable style={{ flex: 1 }} onPress={() => props.onOpenTask(t.id)}>
+                <Text style={[styles.taskTitle, { color: c.textSecondary }]} numberOfLines={1}>
+                  {t.title}
+                </Text>
+              </Pressable>
+              <AssigneeChip name={t.assignee ?? ''} />
             </View>
           ))}
 

@@ -14,6 +14,26 @@ import { toDateKey } from '../lib/workCalendar';
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 
+// One steady colour per person / team, so names are easy to tell apart.
+const CHIP_COLORS = ['#7C3AED', '#0891B2', '#DB2777', '#2563EB', '#9333EA', '#4F46E5', '#0D9488', '#64748B']; // no green/amber/red: those mean phase status
+export function assigneeColor(name: string): string {
+  let h = 0;
+  for (const ch of name.trim().toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return CHIP_COLORS[h % CHIP_COLORS.length];
+}
+
+/** Coloured 👤 name chip for a task someone else does. */
+export function AssigneeChip({ name }: { name: string }) {
+  const color = assigneeColor(name);
+  return (
+    <View style={{ flexDirection: 'row', alignSelf: 'flex-start', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 10, backgroundColor: color + '22', borderWidth: 1, borderColor: color }}>
+      <Text style={{ fontSize: 12, fontWeight: '700', color }} numberOfLines={1}>
+        👤 {name.trim()}
+      </Text>
+    </View>
+  );
+}
+
 /** The 👤 Others section: a list of someone else's tasks, with ✓ to tick one off. */
 export function OthersSection({
   tasks,
@@ -48,11 +68,13 @@ export function OthersSection({
               <Text style={[styles.name, done && styles.doneText]} numberOfLines={1}>
                 {t.title}
               </Text>
-              <Text style={styles.meta} numberOfLines={1}>
-                <Text style={styles.who}>👤 {t.assignee}</Text>
-                {showProject && p ? ` · ${p.name}` : ''}
-                {t.due_date ? (late ? '' : ` · ${formatDayShort(t.due_date)}`) : ''}
-              </Text>
+              <View style={styles.metaRow}>
+                <AssigneeChip name={t.assignee ?? ''} />
+                <Text style={styles.meta} numberOfLines={1}>
+                  {showProject && p ? p.name : ''}
+                  {t.due_date && !late ? `${showProject && p ? ' · ' : ''}${formatDayShort(t.due_date)}` : ''}
+                </Text>
+              </View>
             </View>
             {late && <Text style={styles.late}>{formatDayShort(t.due_date!)}</Text>}
             {isOpen(t) ? (
@@ -94,7 +116,7 @@ function createStyles(c: ThemeColors) {
     name: { fontSize: 14, color: c.textSecondary },
     doneText: { textDecorationLine: 'line-through', color: c.textMuted },
     meta: { fontSize: 12, color: c.textMuted },
-    who: { fontWeight: '600', color: c.textSecondary },
+    metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
     late: { fontSize: 11, fontWeight: '700', color: c.danger },
     tick: {
       width: 30,
