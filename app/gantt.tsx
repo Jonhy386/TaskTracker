@@ -194,7 +194,7 @@ export default function GanttScreen() {
   if (managed.length === 0) {
     return (
       <View style={[styles.container, { alignItems: 'center', justifyContent: 'center', padding: 24 }]}>
-        <Text style={{ fontSize: 40 }}>📊</Text>
+        <Text style={{ fontSize: 40 }}>📐</Text>
         <Pressable onPress={() => router.push('/project-plans')} style={{ marginTop: 12 }}>
           <Text style={styles.link}>Project plans →</Text>
         </Pressable>

@@ -69,6 +69,7 @@ function TodayMobile() {
   const [doneCount, setDoneCount] = useState(0);
   const [allChase, setChase] = useState<Task[]>([]);
   const [allWeek, setWeek] = useState<Task[]>([]);
+  const [allLate, setLate] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
   const [openTasks, setOpenTasks] = useState<Task[]>([]);
@@ -119,6 +120,15 @@ function TodayMobile() {
         effectiveDue(t, (d) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d))) === todayKey
     );
     setPlannedHours(hours);
+    // Past their due date and not planned today: shown as Late (desktop: Overdue).
+    const skipOff = (d: string) => !isWorkDay(getCachedWorkSettings(), fromDateKey(d));
+    const late = pendingTasks
+      .filter((t) => {
+        const d = effectiveDue(t, skipOff);
+        return t.task_type !== 'meeting' && !hours.has(t.id) && !!d && d < todayKey && !t.waiting_on && !t.blocked;
+      })
+      .sort((a, b) => (effectiveDue(a, skipOff) ?? '').localeCompare(effectiveDue(b, skipOff) ?? ''));
+    setLate(late);
     // Rest of this week's plan (other days, incl. slipped ones), one row per task.
     const weekIds = new Set<string>();
     for (const d of plan?.days ?? []) {
@@ -128,7 +138,7 @@ function TodayMobile() {
     setWeek(
       [...weekIds]
         .map((id) => byId.get(id))
-        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !t.blocked && !due.some((d) => d.id === t.id))
+        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !t.blocked && !due.some((d) => d.id === t.id) && !late.some((d) => d.id === t.id))
     );
     // Done = finished task, or every occurrence of a repeating task planned today ticked done.
     const doneToday = (t: Task) =>
@@ -159,7 +169,8 @@ function TodayMobile() {
   const upNext = keep(allUpNext);
   const chase = keep(allChase);
   const week = keep(allWeek);
-  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allWeek, ...allChase].filter(isPersonal).length;
+  const late = keep(allLate);
+  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allWeek, ...allChase, ...allLate].filter(isPersonal).length;
   // One-tap project buttons: open work projects.
   const quickProjects = projects.filter((p) => !p.is_closed && p.kind === 'work');
 
@@ -408,6 +419,18 @@ function TodayMobile() {
           </View>
         )}
 
+        {late.length > 0 && (
+          <>
+            <Text style={[styles.sectionTitle, styles.lateTitle, { marginTop: 4 }]}>Late</Text>
+            <View style={styles.list}>
+              {late.map((t) => {
+                const d = effectiveDue(t, (k) => !isWorkDay(getCachedWorkSettings(), fromDateKey(k)));
+                return taskRow(t, d ? ` · due ${formatDayShort(d)}` : '');
+              })}
+            </View>
+          </>
+        )}
+
         {week.length > 0 && (
           <>
             <Text style={[styles.sectionTitle, { marginTop: 4 }]}>This week</Text>
@@ -443,6 +466,7 @@ function createStyles(c: ThemeColors) {
     container: { flex: 1, backgroundColor: c.background },
     content: { padding: 16, paddingBottom: 160, gap: 16 },
     sectionTitle: { fontSize: 15, fontWeight: '600', color: c.text },
+    lateTitle: { color: c.danger },
     sectionTitleRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 },
     linkText: { fontSize: 13, color: c.link },
     emptyText: { color: c.textMuted, fontSize: 13 },

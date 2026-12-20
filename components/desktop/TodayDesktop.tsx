@@ -92,7 +92,8 @@ export function TodayDesktop() {
     // Hours left, not the hours planned when the plan was saved.
     const plan = saved ? withRemainingHours(saved, all) : null;
     // Waits for another task that isn't done yet: hidden until it unlocks.
-    const blocked = new Set(all.filter((t) => t.blocked).map((t) => t.id));
+    // Waiting on someone else: hidden too (it shows under "Time to chase" once its date comes).
+    const blocked = new Set(all.filter((t) => t.blocked || t.waiting_on).map((t) => t.id));
     setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null);
   }, [db, session]);
 
@@ -116,11 +117,11 @@ export function TodayDesktop() {
   const plannedIds = new Set((planned ?? []).map((i) => i.task_id));
   const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting' && !t.blocked);
   const open = allOpen.filter(shown);
-  const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id));
+  const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id) && !t.waiting_on);
   const overdue = open
     .filter((t) => {
       const d = dueOf(t);
-      return !!d && d < todayKey && !plannedIds.has(t.id);
+      return !!d && d < todayKey && !plannedIds.has(t.id) && !t.waiting_on;
     })
     .sort((a, b) => (dueOf(a) ?? '').localeCompare(dueOf(b) ?? ''));
   const plannedHours = (planned ?? []).reduce((x, i) => x + i.hours, 0);
@@ -135,7 +136,7 @@ export function TodayDesktop() {
       allOpen.filter((t) => {
         if (!isPersonal(t) || plannedIds.has(t.id)) return false;
         const d = dueOf(t);
-        return (!!d && d <= todayKey) || (!!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey);
+        return (!!d && d <= todayKey && !t.waiting_on) || (!!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey);
       }).length;
 
   // Start-a-timer search: planned today first, then in progress, then work.

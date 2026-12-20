@@ -499,7 +499,9 @@ function NextAction(props: {
         ? 'Finished: pick the next one'
         : problem === 'waiting'
           ? `Waiting on ${t?.waiting_on}`
-          : null;
+          : problem === 'locked'
+            ? '🔒 Waits for another task'
+            : null;
   const candidates = nextActionCandidates(project, props.tasks).filter((x) => x.id !== project.next_action_task_id);
 
   return (
@@ -795,8 +797,8 @@ function PhaseCard(props: {
     ]);
   };
   // A suggestion only: share of the phase's estimated hours already done.
-  const est = props.linked.reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
-  const estDone = props.linked.filter((t) => !isOpen(t)).reduce((n, t) => n + (t.estimate_hours ?? 0), 0);
+  const est = props.linked.reduce((n, t) => n + (currentEstimate(t) ?? 0), 0);
+  const estDone = props.linked.filter((t) => !isOpen(t)).reduce((n, t) => n + (currentEstimate(t) ?? 0), 0);
   const taskPct = est > 0 ? Math.round((estDone / est) * 100) : s.total ? Math.round((s.done / s.total) * 100) : null;
   const fitLine =
     !phase.done && s.level !== 'overdue' && s.level !== 'no_tasks'

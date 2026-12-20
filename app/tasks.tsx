@@ -296,7 +296,7 @@ function TasksMobile() {
                   ]}
                 />
                 <View style={styles.taskInfo}>
-                  <Text style={styles.taskTitle}>{item.title}</Text>
+                  <Text style={styles.taskTitle}>{item.blocked && item.status !== "done" && item.status !== "cancelled" ? "🔒 " : ""}{item.title}</Text>
                   <Text style={styles.taskMeta}>
                     {project?.name ?? "Unknown project"}
                     {item.task_type === "meeting"

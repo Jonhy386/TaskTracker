@@ -32,6 +32,7 @@ import {
   getRunningSession,
   getTask,
   isOthers,
+  waitsForIds,
   listProjects,
   listSessionsForTask,
   markOccurrenceDone, markTaskDone,
@@ -105,6 +106,8 @@ export function TaskDetail({
   // Meeting follow-ups (minutes / prep) of this meeting, or the meeting this task follows.
   const [followUps, setFollowUps] = useState<Task[]>([]);
   const [parentMeeting, setParentMeeting] = useState<Task | null>(null);
+  // Open tasks this one waits for (set in Project plans): it's locked until they're done.
+  const [waitsOn, setWaitsOn] = useState<Task[]>([]);
 
   const reload = useCallback(async () => {
     const [taskRow, projectRows, sessionRows, runningSession] = await Promise.all([
@@ -138,6 +141,15 @@ export function TaskDetail({
         )
       );
       setParentMeeting(taskRow.linked_meeting_id ? await getTask(db, taskRow.linked_meeting_id) : null);
+      const ids = waitsForIds(taskRow);
+      setWaitsOn(
+        ids.length
+          ? await db.getAllAsync<Task>(
+              `SELECT * FROM tasks WHERE id IN (${ids.map(() => '?').join(', ')}) AND status IN ('not_started', 'in_progress')`,
+              ...ids
+            )
+          : []
+      );
     }
   }, [db, id]);
 
@@ -474,6 +486,20 @@ export function TaskDetail({
               >
                 <Text style={styles.pinText}>🙋 Mine now</Text>
               </Pressable>
+            </View>
+          )}
+
+          {waitsOn.length > 0 && task.status !== 'done' && task.status !== 'cancelled' && (
+            <View style={styles.waitBox}>
+              <Text style={styles.meetingTitle}>🔒 Waits for</Text>
+              {waitsOn.map((w) => (
+                <Pressable key={w.id} onPress={() => router.push(`/task/${w.id}`)}>
+                  <Text style={styles.metaText}>
+                    ⛓ {w.title}
+                    {w.assignee?.trim() ? ` · 👤 ${w.assignee.trim()}` : ''}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
           )}
 

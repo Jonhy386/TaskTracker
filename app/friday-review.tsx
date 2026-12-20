@@ -471,7 +471,7 @@ export default function FridayReviewScreen() {
   });
   const needsAttention = projectRows.filter((r) => r.problem || r.risky.length);
   const onTrack = projectRows.length - needsAttention.length;
-  const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting' } as const;
+  const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting', locked: 'Next action is locked 🔒' } as const;
 
   type StepKey = 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'next' | 'email';
   const steps: { key: StepKey; label: string }[] = [

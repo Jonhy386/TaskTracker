@@ -674,6 +674,8 @@ export default function PlanWeekScreen() {
   const whyUnplanned = (t: Task): { text: string; warn?: boolean } => {
     if (moves[t.id] === 'removed') return { text: 'Removed from this week' };
     if (!isWork(t)) return { text: 'Not a work project' };
+    if (t.waiting_on) return { text: `⏳ ${t.waiting_on}` };
+    if (t.blocked) return { text: '🔒 Waits for another task' };
     if (currentEstimate(t) == null) return { text: 'No estimate', warn: true };
     if (remainingHours(t) <= 0) return { text: 'Estimate used up', warn: true };
     if (overflowHours.has(t.id)) return { text: `Doesn't fit · ${formatHours(overflowHours.get(t.id)!)}`, warn: true };
