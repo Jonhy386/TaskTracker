@@ -117,6 +117,8 @@ export function planWeek(opts: {
   moves?: PlanMoves;
   /** Hours per task already placed in other saved plans (this week onward). */
   plannedElsewhere?: Record<string, number>;
+  /** Tasks waiting for open tasks that may still go in this week (lib/dependencies unlockedForWeek). */
+  unlocked?: Set<string>;
 }): WeekPlan {
   const { tasks, projects, settings, weekStart, rules } = opts;
   const excluded = new Set(opts.excluded ?? []);
@@ -164,7 +166,9 @@ export function planWeek(opts: {
       !isMeeting(t) &&
       !t.waiting_on && // blocked on someone else: nothing to plan until it arrives
       !t.assignee?.trim() && // someone else does it: a reminder only
-      !t.blocked && // waits for another task that isn't done yet (Project plans)
+      // Waits for another open task: only once that one is planned (or, someone
+      // else's, due) in an earlier week.
+      (!t.blocked || !!opts.unlocked?.has(t.id)) &&
       (t.status === 'not_started' || t.status === 'in_progress') &&
       projectMap.get(t.project_id)?.kind === 'work' &&
       !projectMap.get(t.project_id)?.is_closed
