@@ -37,6 +37,7 @@ import {
   saveWeekPlan,
   type SavedWeekPlan,
 } from '../../lib/weekPlans';
+import { currentEstimate } from '../../lib/estimate';
 
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const REMOVE_ZONE = 72; // height of the drop zone at the bottom while dragging
@@ -673,7 +674,7 @@ export default function PlanWeekScreen() {
   const whyUnplanned = (t: Task): { text: string; warn?: boolean } => {
     if (moves[t.id] === 'removed') return { text: 'Removed from this week' };
     if (!isWork(t)) return { text: 'Not a work project' };
-    if (t.estimate_hours == null) return { text: 'No estimate', warn: true };
+    if (currentEstimate(t) == null) return { text: 'No estimate', warn: true };
     if (remainingHours(t) <= 0) return { text: 'Estimate used up', warn: true };
     if (overflowHours.has(t.id)) return { text: `Doesn't fit · ${formatHours(overflowHours.get(t.id)!)}`, warn: true };
     if (elsewhere[t.id]) return { text: 'Planned in another week' };

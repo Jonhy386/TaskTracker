@@ -96,6 +96,14 @@ export function registerTools(server, { rest, userId }) {
     .nullable()
     .optional()
     .describe('Checklist items inside the task (strings, or {text, done}). Replaces the whole list; [] or null clears it.');
+  // Same as lib/estimate.ts: estimate_hours is the first estimate, fixed once time is logged;
+  // revised_estimate_hours is the updated one typed after that (planning uses it).
+  const currentEstimate = (t) => (t.revised_estimate_hours ?? t.estimate_hours) == null ? null : Number(t.revised_estimate_hours ?? t.estimate_hours);
+  const estimateFields = (t, hours) => {
+    const locked = (t.total_time_seconds ?? 0) > 0 && !(t.task_type !== 'meeting' && t.repeat_days);
+    if (!locked || t.estimate_hours == null) return { estimate_hours: hours, revised_estimate_hours: null };
+    return { revised_estimate_hours: hours === Number(t.estimate_hours) ? null : hours };
+  };
   const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
 
   // Task categories: optional type of work (e.g. 'Configuration'). The categories are their own
@@ -370,7 +378,15 @@ export function registerTools(server, { rest, userId }) {
         status: z.enum(STATUSES).optional(),
         due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
         project: z.string().optional().describe('Move to this project (id, name, alias or workspace folder)'),
-        estimate_hours: z.number().positive().max(1000).nullable().optional().describe('Estimated hours, or null to clear'),
+        estimate_hours: z
+          .number()
+          .positive()
+          .max(1000)
+          .nullable()
+          .optional()
+          .describe(
+            'Estimated hours (total), or null to clear. Same as the app: before any time is logged this sets the first estimate; once time is logged it sets revised_estimate_hours (the updated estimate used for planning) and the first estimate stays for Estimates vs actual.'
+          ),
         category: categorySchema,
         task_type: z.enum(['task', 'meeting']).optional(),
         start_time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).nullable().optional().describe('Meetings: HH:MM'),
@@ -394,6 +410,11 @@ export function registerTools(server, { rest, userId }) {
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
       if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
       if (patch.prep_hours === 0) patch.prep_hours = null;
+      if (patch.estimate_hours !== undefined) {
+        const fields = estimateFields(current, patch.estimate_hours);
+        delete patch.estimate_hours;
+        Object.assign(patch, fields);
+      }
       if (patch.category !== undefined) patch.category = await resolveCategory(patch.category);
       if (patch.waiting_on === null || patch.waiting_on === '') Object.assign(patch, { waiting_on: null, waiting_until: null });
       const target = project ? await resolveProject(project) : (await listProjects()).find((p) => p.id === current.project_id);
@@ -838,7 +859,7 @@ export function registerTools(server, { rest, userId }) {
       const tasks = ids.length
         ? await rest(
             'GET',
-            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,total_time_seconds,task_type,repeat_days,moved_dates,done_dates`
+            `tasks?id=in.(${ids.map(enc).join(',')})&select=id,title,status,due_date,estimate_hours,revised_estimate_hours,total_time_seconds,task_type,repeat_days,moved_dates,done_dates`
           )
         : [];
       const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -1264,7 +1285,7 @@ export function registerTools(server, { rest, userId }) {
     return round2(total);
   }
 
-  const hoursLeftOf = (t) => (t.estimate_hours == null ? null : Math.max(0, round2(t.estimate_hours - (t.total_time_seconds ?? 0) / 3600)));
+  const hoursLeftOf = (t) => (currentEstimate(t) == null ? null : Math.max(0, round2(currentEstimate(t) - (t.total_time_seconds ?? 0) / 3600)));
   const RISK_TEXT = { done: 'done', ok: 'on track', tight: 'tight', at_risk: 'at risk', overdue: 'date passed', no_tasks: 'no tasks linked' };
 
   // Everything get_project_plan needs, read once.
@@ -1273,7 +1294,7 @@ export function registerTools(server, { rest, userId }) {
     const [projects, phases, tasks, settings] = await Promise.all([
       listProjects(),
       rest('GET', `project_phases?user_id=eq.${uid}&select=*&order=target_date,sort`),
-      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id`),
+      rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id`),
       workSettings(),
     ]);
     return { projects, phases, tasks, settings };
@@ -1308,10 +1329,10 @@ export function registerTools(server, { rest, userId }) {
       risk_text: RISK_TEXT[level],
       progress: { done: linked.filter((t) => t.status === 'done').length, total: linked.length },
       hours_left: remaining,
-      open_tasks_without_estimate: open.filter((t) => t.estimate_hours == null).length,
+      open_tasks_without_estimate: open.filter((t) => currentEstimate(t) == null).length,
       work_hours_until_target: capacity,
       hours_due_by_target_overall: committed,
-      tasks: linked.map((t) => ({ id: t.id, title: t.title, status: t.status, estimate_hours: t.estimate_hours, hours_left: hoursLeftOf(t) })),
+      tasks: linked.map((t) => ({ id: t.id, title: t.title, status: t.status, estimate_hours: currentEstimate(t), hours_left: hoursLeftOf(t) })),
     };
   }
 
@@ -1486,7 +1507,7 @@ function withRemainingHours(plan, byId, todayKey) {
   const trims = (item) => {
     if (item.meeting || item.occurrence) return null;
     const t = byId.get(item.task_id);
-    if (!t || t.estimate_hours == null || t.task_type === 'meeting' || t.repeat_days) return null;
+    if (!t || (t.revised_estimate_hours ?? t.estimate_hours) == null || t.task_type === 'meeting' || t.repeat_days) return null;
     if (t.status !== 'not_started' && t.status !== 'in_progress') return null;
     return t;
   };
@@ -1497,7 +1518,7 @@ function withRemainingHours(plan, byId, todayKey) {
   const cut = new Map();
   for (const [id, hours] of planned) {
     const t = byId.get(id);
-    const left = Math.max(0, round(t.estimate_hours - (t.total_time_seconds ?? 0) / 3600));
+    const left = Math.max(0, round(Number(t.revised_estimate_hours ?? t.estimate_hours) - (t.total_time_seconds ?? 0) / 3600));
     const extra = round(hours - left);
     if (extra > 0.001) cut.set(id, extra);
   }

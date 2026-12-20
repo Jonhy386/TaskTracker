@@ -15,6 +15,7 @@ import { loadRegisteredDays, pendingRegistration, REGISTRATION_LOOKBACK_DAYS } f
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
 import { useIsDesktop } from '../../lib/useDesktop';
+import { currentEstimate } from '../../lib/estimate';
 
 const TREND_WEEKS = 6;
 const TREND_DAYS = 6;
@@ -158,8 +159,8 @@ export default function DashboardScreen() {
       planTotal: round1(planTotal),
       overdue: openWork.filter((t) => t.due_date && t.due_date < todayKey).sort(byDue),
       dueThisWeek: openWork.filter((t) => t.due_date && t.due_date >= todayKey && t.due_date <= weekEnd).sort(byDue),
-      noEstimate: openWork.filter((t) => t.estimate_hours == null),
-      overEstimate: openWork.filter((t) => !isRepeatingTask(t) && t.estimate_hours != null && remainingHours(t) <= 0),
+      noEstimate: openWork.filter((t) => currentEstimate(t) == null),
+      overEstimate: openWork.filter((t) => !isRepeatingTask(t) && currentEstimate(t) != null && remainingHours(t) <= 0),
       openWork,
       byProject: [...perProject.entries()]
         .map(([id, hours]) => ({ project: projects.get(id)!, hours: round1(hours) }))

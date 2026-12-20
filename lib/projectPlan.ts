@@ -15,6 +15,7 @@ import { remainingHours } from './planner';
 import { supabase } from './supabase';
 import type { Project, Task } from './types';
 import { fromDateKey, isWorkDay, toDateKey, type WorkSettings } from './workCalendar';
+import { currentEstimate } from './estimate';
 
 export interface ProjectPhase {
   id: string;
@@ -178,7 +179,7 @@ export function capacityBetween(
 
 /** Open hours left on a task (0 when used up); null when it has no estimate. */
 function hoursLeft(t: Task): number | null {
-  if (t.estimate_hours == null) return null;
+  if (currentEstimate(t) == null) return null;
   return Math.max(0, remainingHours(t));
 }
 
@@ -205,7 +206,7 @@ export function phaseStatuses(opts: {
     const linked = (byPhase.get(phase.id) ?? []).filter((t) => t.status !== 'cancelled');
     const open = linked.filter(isOpen);
     const remaining = round(open.reduce((s, t) => s + (hoursLeft(t) ?? 0), 0));
-    const noEstimate = open.filter((t) => t.estimate_hours == null).length;
+    const noEstimate = open.filter((t) => currentEstimate(t) == null).length;
     const capacity = capacityBetween(settings, tasks, projectsById, today, phase.target_date);
     // Everything else that has to be done by the same date competes for that time.
     let committed = 0;

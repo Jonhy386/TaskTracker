@@ -41,6 +41,8 @@ export interface Task {
   updated_at: string;
   total_time_seconds: number;
   estimate_hours: number | null;
+  /** Updated total estimate once time is logged (lib/estimate.ts); null = use estimate_hours. */
+  revised_estimate_hours?: number | null;
   /** Monday ('YYYY-MM-DD') of the week this task must be planned in, or null. */
   pinned_week: string | null;
   task_type: TaskType;
