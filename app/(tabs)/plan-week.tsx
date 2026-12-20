@@ -24,7 +24,8 @@ import { listProjects, listTasks } from '../../lib/queries';
 import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
-import { fromDateKey, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { fromDateKey, planningWeek, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { isoWeek } from '../../lib/planEmail';
 import { formatDayShort, formatMeetingTime, isMeeting, isRepeatingTask, movedFrom, occurrenceDone, occurrenceKey } from '../../lib/meetings';
 import { loadWorkSettings } from '../../lib/workSettings';
 import { getAutoZoom, useIsDesktop } from '../../lib/useDesktop';
@@ -62,7 +63,7 @@ function weekLabel(monday: Date) {
         ? 'Next week'
         : null;
   const range = `${formatDateDMY(toDateKey(monday)).slice(0, 5)} – ${formatDateDMY(toDateKey(fri)).slice(0, 5)}`;
-  return rel ? `${rel} · ${range}` : range;
+  return { title: `Week ${isoWeek(toDateKey(monday))}`, sub: rel ? `${rel} · ${range}` : range };
 }
 
 type Shown =
@@ -79,7 +80,10 @@ export default function PlanWeekScreen() {
   const userId = session?.user.id;
 
   const params = useLocalSearchParams<{ week?: string }>();
-  const [monday, setMonday] = useState(() => startOfWeek(new Date()));
+  // Opens on the week to plan: this one until Friday, then the next one.
+  // Weeks before it are done with, so there's no going back to them.
+  const firstWeek = toDateKey(planningWeek());
+  const [monday, setMonday] = useState(() => planningWeek());
   // Opened from the Friday review for a given week.
   useEffect(() => {
     if (params.week && /^\d{4}-\d{2}-\d{2}$/.test(params.week)) setMonday(startOfWeek(fromDateKey(params.week)));
@@ -104,6 +108,10 @@ export default function PlanWeekScreen() {
   const [workOnly, setWorkOnly] = useState(true);
   const [bufferMinutes, setBufferMinutes] = useState(0);
   const [pickDayFor, setPickDayFor] = useState<string | null>(null);
+  // Phone: the Unplanned list is folded away until asked for.
+  const [showUnplanned, setShowUnplanned] = useState(false);
+  // Phone: where each day sits in the scroll, so the day strip can jump there.
+  const dayY = useRef(new Map<string, number>());
   const [boardWidth, setBoardWidth] = useState(0);
 
   // --- Drag state ---
@@ -413,30 +421,26 @@ export default function PlanWeekScreen() {
   }
 
 
+  const label = weekLabel(monday);
+  const canGoBack = weekKey > firstWeek;
   const weekNav = (
     <View style={[styles.weekNav, isDesktop && styles.weekNavDesktop]}>
-      <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, -7))}>
-        <Text style={styles.navArrow}>‹</Text>
+      <Pressable hitSlop={12} disabled={!canGoBack} onPress={() => setMonday(addDays(monday, -7))}>
+        <Text style={[styles.navArrow, !canGoBack && styles.navArrowOff]}>‹</Text>
       </Pressable>
-      <Text style={styles.weekLabel}>{weekLabel(monday)}</Text>
+      <View style={{ alignItems: 'center' }}>
+        <Text style={styles.weekLabel}>{label.title}</Text>
+        <Text style={styles.weekSub}>{label.sub}</Text>
+      </View>
       <Pressable hitSlop={12} onPress={() => setMonday(addDays(monday, 7))}>
         <Text style={styles.navArrow}>›</Text>
       </Pressable>
     </View>
   );
 
-  const rulesHeader = (
-    <Pressable style={[styles.rulesHeader, isDesktop && styles.rulesHeaderDesktop]} onPress={() => setShowRules(!showRules)}>
-      <Text style={styles.rulesHeaderText}>
-        Priority: {rules.slice(0, 2).map((r) => PLAN_RULE_LABELS[r].split(' (')[0]).join(' → ')}…
-      </Text>
-      <Text style={styles.link}>{showRules ? 'Hide' : 'Change'}</Text>
-    </Pressable>
-  );
-
   const rulesBox = showRules && (
     <View style={[styles.rulesBox, isDesktop && { maxWidth: 560 }]}>
-      <Text style={styles.helper}>📌 Pinned tasks always go first. Then, top rule wins:</Text>
+      <Text style={styles.rulesTitle}>⚙️ Priority order · 📌 pinned first</Text>
       {rules.map((r, i) => (
         <View key={r} style={styles.ruleRow}>
           <Text style={styles.ruleText}>
@@ -458,50 +462,68 @@ export default function PlanWeekScreen() {
     </View>
   );
 
+  const hasManualMoves = Object.values(moves).some((v) => v !== 'removed');
+  const undoMoves = () => {
+    const kept = Object.fromEntries(Object.entries(moves).filter(([, v]) => v === 'removed'));
+    setMoves(kept);
+    generate(excluded, kept, true);
+  };
+  const iconBtn = (icon: string, onPress: () => void, on = false, key?: string) => (
+    <Pressable key={key} hitSlop={6} onPress={onPress} style={[styles.iconBtn, on && styles.iconBtnOn]}>
+      <Text style={styles.iconBtnText}>{icon}</Text>
+    </Pressable>
+  );
+
+  // One row: the main button (Generate / Save / ✓ Saved), then small icon buttons.
   const actions = (
     <View style={[styles.actions, isDesktop && styles.actionsDesktop]}>
-      <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={askThenGenerate}>
-        <Text style={styles.buttonPrimaryText}>{shown.kind === 'none' ? 'Generate plan' : 'Regenerate'}</Text>
-      </Pressable>
+      {shown.kind === 'none' && (
+        <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={askThenGenerate}>
+          <Text style={styles.buttonPrimaryText}>✨ Generate plan</Text>
+        </Pressable>
+      )}
       {shown.kind === 'draft' && (
-        <Pressable style={[styles.button, isDesktop && styles.buttonDesktop]} onPress={save} disabled={saving}>
-          <Text style={styles.buttonText}>{saving ? 'Saving…' : 'Save plan'}</Text>
+        <Pressable style={[styles.button, styles.buttonPrimary, isDesktop && styles.buttonDesktop]} onPress={save} disabled={saving}>
+          <Text style={styles.buttonPrimaryText}>{saving ? 'Saving…' : '💾 Save plan'}</Text>
+        </Pressable>
+      )}
+      {shown.kind === 'saved' && (
+        <View style={[styles.savedChip, isDesktop && styles.buttonDesktop]}>
+          <Text style={styles.savedChipText}>✓ Saved</Text>
+        </View>
+      )}
+      {shown.kind !== 'none' && iconBtn('↻', askThenGenerate)}
+      {shown.kind !== 'none' && iconBtn('🗓', () => setShowMeetings((v) => !v), showMeetings)}
+      {hasManualMoves && iconBtn('↩', undoMoves)}
+      {iconBtn('⚙️', () => setShowRules(!showRules), showRules)}
+      {staleCount > 0 && (
+        <Pressable
+          hitSlop={6}
+          style={styles.staleChip}
+          onPress={() => router.push({ pathname: '/friday-review', params: { week: toDateKey(startOfWeek(new Date())) } })}
+        >
+          <Text style={styles.staleChipText}>🧹 {staleCount}</Text>
         </Pressable>
       )}
     </View>
   );
 
-  const status = (
-    <>
-      {shown.kind === 'saved' && (
-        <Text style={styles.helper}>
-          ✓ Saved plan · {new Date(shown.plan.updated_at).toLocaleString('pt-PT', { dateStyle: 'short', timeStyle: 'short' })}
-        </Text>
-      )}
-      {shown.kind === 'draft' && <Text style={styles.helper}>Not saved yet.</Text>}
-      <Pressable
-        hitSlop={6}
-        onPress={() => router.push({ pathname: '/friday-review', params: { week: toDateKey(startOfWeek(new Date())) } })}
-      >
-        <Text style={[styles.link, { marginTop: 4 }]}>
-          🗒️ Friday review{staleCount > 0 ? ` · ${staleCount} stale task${staleCount === 1 ? '' : 's'} to decide` : ''} →
-        </Text>
-      </Pressable>
-    </>
-  );
-
+  const weekOver = planned > capacity + 0.001;
   const summary = (
     <View style={[styles.summary, isDesktop && styles.summaryDesktop]}>
       <Text style={styles.summaryText}>
-        Planned <Text style={styles.bold}>{formatHours(Math.round(planned * 100) / 100)}</Text> of{' '}
-        {formatHours(capacity)} available
+        <Text style={[styles.big, weekOver && styles.warn]}>{formatHours(Math.round(planned * 100) / 100)}</Text>
+        {'  '}/ {formatHours(capacity)}
       </Text>
       <View style={styles.bar}>
-        <View style={[styles.barFill, { width: `${capacity ? Math.min(100, (planned / capacity) * 100) : 0}%` }]} />
+        <View
+          style={[
+            styles.barFill,
+            { width: `${capacity ? Math.min(100, (planned / capacity) * 100) : 0}%` },
+            weekOver && { backgroundColor: c.warning },
+          ]}
+        />
       </View>
-      <Pressable onPress={() => setShowMeetings((v) => !v)} hitSlop={8} style={{ marginTop: isDesktop ? 4 : 10 }}>
-        <Text style={styles.link}>{showMeetings ? '🗓 Hide meetings' : '🗓 Show meetings'}</Text>
-      </Pressable>
     </View>
   );
 
@@ -538,6 +560,7 @@ export default function PlanWeekScreen() {
           if (canDrop) dayRefs.current.set(d.date, r);
           else dayRefs.current.delete(d.date);
         }}
+        onLayout={isDesktop ? undefined : (e) => dayY.current.set(d.date, e.nativeEvent.layout.y)}
         style={[
           styles.day,
           styles.dropTarget,
@@ -572,26 +595,74 @@ export default function PlanWeekScreen() {
             )}
           </View>
         ) : (
-          <Text style={styles.dayHeader}>
-            {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
-            <Text style={styles.dayMeta}>
-              {d.capacity > 0
-                ? `  ·  ${formatHours(Math.round(used * 100) / 100)} / ${formatHours(d.capacity)}`
-                : `  ·  ${d.reason}`}
+          <View style={styles.dayHeadRow}>
+            <Text style={[styles.dayHeader, { marginBottom: 0 }, isToday && { color: c.link }]}>
+              {WEEKDAY[date.getDay()]} {formatDateDMY(d.date).slice(0, 5)}
             </Text>
-            {over ? <Text style={styles.warn}>  ⚠ overbooked</Text> : null}
-          </Text>
+            {d.capacity > 0 ? (
+              <>
+                <View style={[styles.bar, styles.dayBar]}>
+                  <View
+                    style={[
+                      styles.barFill,
+                      { height: 6, width: `${Math.min(100, (used / d.capacity) * 100)}%` },
+                      over && { backgroundColor: c.warning },
+                    ]}
+                  />
+                </View>
+                <Text style={[styles.dayMeta, over && styles.warn]}>
+                  {formatHours(Math.round(used * 100) / 100)} / {formatHours(d.capacity)}
+                  {over ? ' ⚠' : ''}
+                </Text>
+              </>
+            ) : (
+              <Text style={[styles.dayMeta, { flex: 1, textAlign: 'right' }]}>{d.reason}</Text>
+            )}
+          </View>
         )}
         {!showMeetings && meetingHoursOf(d) > 0 && (
-          <Text style={styles.free}>🗓 {formatHours(meetingHoursOf(d))} in meetings</Text>
+          <Text style={styles.free}>🗓 {formatHours(meetingHoursOf(d))}</Text>
         )}
         {d.items.map((it, idx) =>
           !showMeetings && it.meeting ? null : renderItem(it, `${d.date}-${idx}`, !!draft?.late.includes(it.task_id), d)
         )}
-        {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>Free</Text>}
+        {d.capacity > 0 && d.items.length === 0 && <Text style={styles.free}>—</Text>}
       </View>
     );
   };
+
+  const dayStrip = !isDesktop && visibleDays.some((d) => d.capacity > 0) && (
+    <View style={styles.strip}>
+      {visibleDays.map((d) => {
+        const used = usedHours(d);
+        const over = d.capacity > 0 && used > d.capacity + 0.001;
+        const pct = d.capacity > 0 ? Math.min(1, used / d.capacity) : 0;
+        const isToday = d.date === toDateKey(new Date());
+        return (
+          <Pressable
+            key={d.date}
+            style={styles.stripDay}
+            onPress={() => {
+              const y = dayY.current.get(d.date);
+              if (y != null) scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+            }}
+          >
+            <View style={[styles.stripTrack, d.capacity === 0 && styles.stripOff]}>
+              <View
+                style={[
+                  styles.stripFill,
+                  { height: `${pct * 100}%` },
+                  over && { backgroundColor: c.warning },
+                ]}
+              />
+            </View>
+            <Text style={[styles.stripLabel, isToday && { color: c.link }]}>{WEEKDAY[fromDateKey(d.date).getDay()]}</Text>
+            <Text style={[styles.stripHours, over && styles.warn]}>{d.capacity > 0 ? formatHours(Math.round(used * 10) / 10) : '–'}</Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
   // --- Unplanned: open tasks that aren't on any day of this week ---
   const inWeek = new Set(days.flatMap((d) => d.items.map((i) => i.task_id)));
@@ -645,12 +716,15 @@ export default function PlanWeekScreen() {
             <Text style={styles.itemTitle} numberOfLines={2}>
               {t.title}
             </Text>
-            <Text style={styles.itemMeta} numberOfLines={2}>
-              {project?.name ?? ''}
-              {t.due_date ? ` · due ${formatDateDMY(t.due_date).slice(0, 5)}` : ''}
-              {' · '}
-              <Text style={why.warn ? styles.warn : undefined}>{why.text}</Text>
-            </Text>
+            <View style={styles.metaRow}>
+              <Text style={styles.itemMeta} numberOfLines={1}>
+                {project?.name ?? ''}
+                {t.due_date ? ` · due ${formatDateDMY(t.due_date).slice(0, 5)}` : ''}
+              </Text>
+              <View style={[styles.pill, why.warn && styles.pillWarn]}>
+                <Text style={[styles.pillText, why.warn && styles.warn]}>{why.text}</Text>
+              </View>
+            </View>
           </Pressable>
           {moves[t.id] === 'removed' && (
             <Pressable hitSlop={8} onPress={() => applyMove(t.id, null)}>
@@ -678,18 +752,34 @@ export default function PlanWeekScreen() {
     );
   };
 
+  const unplannedOpen = isDesktop || showUnplanned;
+  const needsLook = unplanned.filter((t) => whyUnplanned(t).warn).length;
   const unplannedBox = (
     <View style={[styles.day, isDesktop && styles.sideBox]}>
-      <View style={styles.unplannedHeader}>
-        <Text style={[styles.dayHeader, { marginBottom: 0, flex: 1 }]}>Unplanned · {unplanned.length}</Text>
-        <Pressable hitSlop={8} onPress={() => setWorkOnly((v) => !v)}>
-          <Text style={styles.link}>{workOnly ? 'Show all' : 'Work only'}</Text>
-        </Pressable>
-      </View>
-      <Text style={[styles.helper, { marginTop: 0, marginBottom: 6 }]}>
-        Drag ≡ onto a day, or use + Day.
-      </Text>
-      {unplanned.length === 0 ? <Text style={styles.free}>Everything is planned.</Text> : unplanned.map(unplannedRow)}
+      <Pressable
+        style={[styles.unplannedHeader, !isDesktop && styles.unplannedHeaderPhone]}
+        disabled={isDesktop}
+        onPress={() => setShowUnplanned((v) => !v)}
+      >
+        <Text style={[styles.dayHeader, { marginBottom: 0 }]}>📥 Unplanned</Text>
+        <View style={styles.countBadge}>
+          <Text style={styles.countBadgeText}>{unplanned.length}</Text>
+        </View>
+        {needsLook > 0 && (
+          <View style={[styles.pill, styles.pillWarn]}>
+            <Text style={[styles.pillText, styles.warn]}>⚠ {needsLook}</Text>
+          </View>
+        )}
+        <View style={{ flex: 1 }} />
+        {unplannedOpen && (
+          <Pressable hitSlop={8} onPress={() => setWorkOnly((v) => !v)} style={[styles.iconBtn, styles.iconBtnSmall, !workOnly && styles.iconBtnOn]}>
+            <Text style={styles.pillText}>{workOnly ? '💼' : '💼 + 🏠'}</Text>
+          </Pressable>
+        )}
+        {!isDesktop && <Text style={styles.chevron}>{showUnplanned ? '▾' : '▸'}</Text>}
+      </Pressable>
+      {unplannedOpen &&
+        (unplanned.length === 0 ? <Text style={styles.free}>✓</Text> : unplanned.map(unplannedRow))}
     </View>
   );
 
@@ -701,25 +791,9 @@ export default function PlanWeekScreen() {
       {unplannedBox}
       {partlyPlanned.length > 0 && (
         <View style={[styles.day, isDesktop && styles.sideBox]}>
-          <Text style={[styles.dayHeader, styles.warn]}>Doesn't fit this week</Text>
+          <Text style={[styles.dayHeader, styles.warn]}>⚠ Doesn't fit</Text>
           {partlyPlanned.map((it, idx) => renderItem(it, `of-${idx}`, false, undefined, 'overflow'))}
         </View>
-      )}
-      <Text style={styles.helper}>
-        {bufferMinutes > 0
-          ? `The auto plan keeps ${formatHours(bufferMinutes / 60)} a day free for unplanned work (Settings › Schedule); you can still drag tasks into it. `
-          : ''}
-        The auto plan uses Work projects only. Drag ≡ to move a task to another day or out of the week (saved
-        straight away). 🗓 Meetings are fixed to their day; {isDesktop ? 'click' : 'tap'} On/Off to leave one out.
-      </Text>
-      {Object.values(moves).some((v) => v !== 'removed') && (
-        <Pressable onPress={() => {
-          const kept = Object.fromEntries(Object.entries(moves).filter(([, v]) => v === 'removed'));
-          setMoves(kept);
-          generate(excluded, kept, true);
-        }}>
-          <Text style={[styles.link, { marginTop: 8 }]}>Undo manual moves</Text>
-        </Pressable>
       )}
     </>
   );
@@ -741,7 +815,7 @@ export default function PlanWeekScreen() {
         </Text>
       </View>
       <View pointerEvents="none" style={[styles.removeZone, hover === 'remove' && styles.removeZoneHover]}>
-        <Text style={styles.removeText}>🗑  Remove from this week</Text>
+        <Text style={styles.removeText}>🗑  Out of this week</Text>
       </View>
     </>
   );
@@ -762,17 +836,12 @@ export default function PlanWeekScreen() {
             {shown.kind !== 'none' && !loading ? summary : <View style={{ flex: 1 }} />}
             {actions}
           </View>
-          <View style={styles.toolbar}>
-            {rulesHeader}
-            <View style={{ flex: 1 }} />
-            {status}
-          </View>
           {rulesBox}
           {!loading && <WeekObjectives userId={userId} weekKey={weekKey} tasks={tasks} projects={projects} plannedIds={plannedIds} />}
           {loading ? (
             <ActivityIndicator style={{ marginTop: 24 }} />
           ) : shown.kind === 'none' ? (
-            <Text style={styles.empty}>No plan for this week yet. Press Generate plan.</Text>
+            <Text style={styles.empty}>🗓️</Text>
           ) : (
             <View
               style={[styles.board, !sideBeside && { flexDirection: 'column', alignItems: 'stretch' }]}
@@ -799,19 +868,18 @@ export default function PlanWeekScreen() {
       onScroll={(e) => (scrollY.current = e.nativeEvent.contentOffset.y)}
     >
       {weekNav}
-      {rulesHeader}
-      {rulesBox}
+      {!loading && shown.kind !== 'none' && summary}
+      {!loading && shown.kind !== 'none' && dayStrip}
       {actions}
-      {status}
+      {rulesBox}
       {!loading && <WeekObjectives userId={userId} weekKey={weekKey} tasks={tasks} projects={projects} plannedIds={plannedIds} />}
 
       {loading ? (
         <ActivityIndicator style={{ marginTop: 24 }} />
       ) : shown.kind === 'none' ? (
-        <Text style={styles.empty}>No plan for this week yet. Press Generate.</Text>
+        <Text style={styles.empty}>🗓️</Text>
       ) : (
         <>
-          {summary}
           {visibleDays.map(dayBox)}
           {extras}
         </>
@@ -838,7 +906,7 @@ function createStyles(c: ThemeColors) {
     columns: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: COL_GAP, minWidth: 0 },
     unplannedItem: { flexDirection: 'column', alignItems: 'stretch', gap: 6 },
     unplannedRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    unplannedHeader: { flexDirection: 'row', alignItems: 'center', marginBottom: 4 },
+    unplannedHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 },
     addBtn: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, borderWidth: 1, borderColor: c.border },
     dayChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingLeft: 4 },
     dayChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: c.surfaceAlt },
@@ -861,7 +929,65 @@ function createStyles(c: ThemeColors) {
     itemDesktop: { backgroundColor: c.background, padding: 8, gap: 8 },
     weekNav: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
     navArrow: { fontSize: 28, color: c.text, paddingHorizontal: 12 },
-    weekLabel: { fontSize: 17, fontWeight: '700', color: c.text },
+    navArrowOff: { color: c.border },
+    weekLabel: { fontSize: 19, fontWeight: '800', color: c.text },
+    weekSub: { fontSize: 12, color: c.textMuted, marginTop: 1 },
+    rulesTitle: { color: c.textSecondary, fontSize: 13, fontWeight: '600' },
+    iconBtn: {
+      minWidth: 44,
+      height: 44,
+      paddingHorizontal: 10,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: c.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    iconBtnSmall: { minWidth: 0, height: 28, paddingHorizontal: 8, borderRadius: 8 },
+    iconBtnOn: { backgroundColor: c.surfaceAlt, borderColor: c.link },
+    iconBtnText: { fontSize: 18, color: c.text },
+    savedChip: {
+      flex: 1,
+      borderRadius: 10,
+      paddingVertical: 12,
+      alignItems: 'center',
+      backgroundColor: c.surface,
+    },
+    savedChipText: { color: '#059669', fontWeight: '700' },
+    staleChip: {
+      height: 44,
+      paddingHorizontal: 10,
+      borderRadius: 10,
+      backgroundColor: c.surfaceAlt,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    staleChipText: { color: c.warning, fontWeight: '700', fontSize: 14 },
+    big: { fontSize: 26, fontWeight: '800', color: c.text },
+    dayHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
+    dayBar: { flex: 1, height: 6 },
+    strip: { flexDirection: 'row', gap: 8, marginTop: 14 },
+    stripDay: { flex: 1, alignItems: 'center', gap: 3 },
+    stripTrack: {
+      width: '100%',
+      height: 56,
+      borderRadius: 8,
+      backgroundColor: c.surfaceAlt,
+      overflow: 'hidden',
+      justifyContent: 'flex-end',
+    },
+    stripOff: { opacity: 0.35 },
+    stripFill: { width: '100%', backgroundColor: c.link, borderRadius: 8 },
+    stripLabel: { fontSize: 12, fontWeight: '700', color: c.text },
+    stripHours: { fontSize: 11, color: c.textMuted },
+    metaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2, flexWrap: 'wrap' },
+    pill: { paddingHorizontal: 7, paddingVertical: 1, borderRadius: 8, backgroundColor: c.surfaceAlt },
+    pillWarn: { backgroundColor: 'rgba(217,119,6,0.14)' },
+    pillText: { fontSize: 11, color: c.textSecondary },
+    countBadge: { minWidth: 22, paddingHorizontal: 6, height: 20, borderRadius: 10, backgroundColor: c.surfaceAlt, alignItems: 'center', justifyContent: 'center' },
+    countBadgeText: { fontSize: 12, fontWeight: '700', color: c.text },
+    unplannedHeaderPhone: { backgroundColor: c.surface, borderRadius: 10, padding: 12, marginBottom: 8 },
+    chevron: { fontSize: 16, color: c.textMuted, marginLeft: 4 },
     rulesHeader: {
       flexDirection: 'row',
       justifyContent: 'space-between',
@@ -877,7 +1003,7 @@ function createStyles(c: ThemeColors) {
     ruleText: { flex: 1, color: c.text, fontSize: 14 },
     arrow: { color: c.text, fontSize: 14 },
     arrowOff: { color: c.border },
-    actions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+    actions: { flexDirection: 'row', gap: 8, marginTop: 14, alignItems: 'center' },
     button: {
       flex: 1,
       borderRadius: 10,
@@ -890,8 +1016,8 @@ function createStyles(c: ThemeColors) {
     buttonText: { color: c.text, fontWeight: '600' },
     buttonPrimaryText: { color: c.accentText, fontWeight: '600' },
     helper: { color: c.textMuted, fontSize: 12, marginTop: 8 },
-    empty: { color: c.textMuted, textAlign: 'center', marginTop: 32 },
-    summary: { marginTop: 16, gap: 6 },
+    empty: { color: c.textMuted, textAlign: 'center', marginTop: 40, fontSize: 48, opacity: 0.4 },
+    summary: { marginTop: 4, gap: 8 },
     summaryText: { color: c.textSecondary, fontSize: 14 },
     bold: { color: c.text, fontWeight: '700' },
     bar: { height: 8, borderRadius: 4, backgroundColor: c.surfaceAlt, overflow: 'hidden' },
