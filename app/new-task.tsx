@@ -1,6 +1,7 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
 import { CategoryPicker, EstimateHint } from '../components/CategoryPicker';
 import { EMPTY_MEETING, MeetingFields, meetingFieldsOrError, type MeetingDraft } from '../components/MeetingFields';
+import { PhasePicker, phasePath } from '../components/PhasePicker';
 import { Picker } from '@react-native-picker/picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -18,6 +19,8 @@ import {
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, parseHours } from '../lib/format';
 import { dueDateAllowed } from '../lib/meetings';
+import { isManaged, loadPhases, type ProjectPhase } from '../lib/projectPlan';
+import { useSession } from '../lib/useSession';
 import { createTask, deleteIdea, listProjects, updateProject, updateTask } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
@@ -49,6 +52,16 @@ export default function NewTaskScreen() {
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Managed projects: the phase the new task goes into (two-tap phase › site picker).
+  const { session } = useSession();
+  const [allPhases, setAllPhases] = useState<ProjectPhase[]>([]);
+  const [phase, setPhase] = useState<string | null>(phaseId ?? null);
+  const [pickingPhase, setPickingPhase] = useState(false);
+  const project = projects.find((p) => p.id === projectId);
+  const projectPhases = allPhases.filter((p) => p.project_id === projectId);
+  useEffect(() => {
+    if (session?.user.id) loadPhases(session.user.id).then(setAllPhases);
+  }, [session?.user.id]);
 
   useEffect(() => {
     listProjects(db, false).then((rows) => {
@@ -95,8 +108,8 @@ export default function NewTaskScreen() {
       if (nextAction === '1' && meeting.type !== 'meeting') {
         await updateProject(db, created.project_id, { next_action_task_id: created.id });
       }
-      if (phaseId && meeting.type !== 'meeting' && created.project_id === prefillProjectId) {
-        await updateTask(db, created.id, { phase_id: phaseId });
+      if (phase && meeting.type !== 'meeting' && projectPhases.some((p) => p.id === phase)) {
+        await updateTask(db, created.id, { phase_id: phase });
       }
       router.back();
     } finally {
@@ -148,6 +161,29 @@ export default function NewTaskScreen() {
             ))}
           </Picker>
         </View>
+      )}
+
+      {isManaged(project) && meeting.type !== 'meeting' && projectPhases.length > 0 && (
+        <>
+          <Text style={styles.label}>Phase</Text>
+          <Pressable onPress={() => setPickingPhase((v) => !v)} hitSlop={6}>
+            <Text style={{ fontSize: 15, color: phase ? c.text : c.link, paddingVertical: 6 }}>
+              {phase ? phasePath(projectPhases, phase) : 'Choose phase'}
+              {phase ? <Text style={{ color: c.link }}>{pickingPhase ? '  Close' : '  Change'}</Text> : null}
+            </Text>
+          </Pressable>
+          {pickingPhase && (
+            <PhasePicker
+              phases={projectPhases}
+              value={phase}
+              allowNone
+              onPick={(id) => {
+                setPhase(id);
+                setPickingPhase(false);
+              }}
+            />
+          )}
+        </>
       )}
 
       <MeetingFields value={meeting} onChange={setMeeting} />

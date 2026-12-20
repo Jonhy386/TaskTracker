@@ -25,7 +25,8 @@ import {
   type ProjectPhase,
 } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
-import { listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
+import { PhasePicker, phasePath } from '../components/PhasePicker';
+import { createTask, listProjects, listTasks, updateProject, updateTask } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
@@ -255,6 +256,7 @@ export default function ProjectPlansScreen() {
         key={id}
         s={s}
         depth={depth}
+        parentDate={s.phase.parent_id ? phases.find((x) => x.id === s.phase.parent_id)?.target_date : undefined}
         subs={subs}
         weight={weights.get(id) ?? 0}
         today={today}
@@ -356,6 +358,37 @@ export default function ProjectPlansScreen() {
         }}
         onNew={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project.id, nextAction: '1' } })}
       />
+
+      {/* day-to-day: add a task straight into a phase › site, and sort tasks without a phase */}
+      {allProjectPhases.length > 0 && (
+        <QuickAdd
+          phases={allProjectPhases}
+          styles={styles}
+          c={c}
+          onAdd={(title, phaseId) =>
+            run(async () => {
+              const t = await createTask(db, { title, project_id: project!.id });
+              if (phaseId) await updateTask(db, t.id, { phase_id: phaseId });
+            })
+          }
+        />
+      )}
+      {allProjectPhases.length > 0 && (
+        <ToSort
+          tasks={tasks.filter(
+            (t) =>
+              t.project_id === project!.id &&
+              isOpen(t) &&
+              !isMeeting(t) &&
+              !isRepeatingTask(t) &&
+              (!t.phase_id || !allProjectPhases.some((ph) => ph.id === t.phase_id))
+          )}
+          phases={allProjectPhases}
+          styles={styles}
+          onOpen={(id) => router.push(`/task/${id}`)}
+          onPick={(taskId, phaseId) => run(() => updateTask(db, taskId, { phase_id: phaseId }))}
+        />
+      )}
 
       {/* timeline */}
       {projectPhases.length > 0 && <Timeline statuses={projectStatuses} today={today} styles={styles} c={c} />}
@@ -483,8 +516,17 @@ function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; tod
   const all = [today, ...statuses.map((s) => s.phase.target_date)].sort();
   const start = all[0];
   const span = Math.max(1, daysBetween(start, all[all.length - 1]));
-  const pos = (k: string) => `${6 + (daysBetween(start, k) / span) * 88}%` as `${number}%`;
-  const sorted = [...statuses].sort((a, b) => a.phase.target_date.localeCompare(b.phase.target_date));
+  const pos = (k: string) => `${14 + (daysBetween(start, k) / span) * 72}%` as `${number}%`;
+  // One marker per week: phases due the same day share a dot, coloured by the worst status.
+  const byDate = new Map<string, PhaseStatus>();
+  const countByDate = new Map<string, number>();
+  for (const s of statuses) countByDate.set(s.phase.target_date, (countByDate.get(s.phase.target_date) ?? 0) + 1);
+  for (const s of statuses) {
+    const cur = byDate.get(s.phase.target_date);
+    const rank = (x: PhaseStatus) => (x.phase.done ? 99 : SEVERITY.indexOf(x.level));
+    if (!cur || rank(s) < rank(cur)) byDate.set(s.phase.target_date, s);
+  }
+  const sorted = [...byDate.values()].sort((a, b) => a.phase.target_date.localeCompare(b.phase.target_date));
   return (
     <View style={styles.timeline}>
       <View style={styles.track} />
@@ -496,7 +538,8 @@ function Timeline({ statuses, today, styles, c }: { statuses: PhaseStatus[]; tod
             {s.phase.done && <Text style={styles.markerCheck}>✓</Text>}
           </View>
           <Text style={[styles.markerText, i % 2 ? { top: 36 } : null]} numberOfLines={1}>
-            W{isoWeek(s.phase.target_date)}
+            {s.phase.name}
+            {(countByDate.get(s.phase.target_date) ?? 1) > 1 ? ` +${(countByDate.get(s.phase.target_date) ?? 1) - 1}` : ''}
           </Text>
         </View>
       ))}
@@ -545,6 +588,83 @@ function PctField(props: { label: string; value: number | null; placeholder?: st
         />
         <Text style={styles.pctSuffix}>%</Text>
       </View>
+    </View>
+  );
+}
+
+/** "＋ Task" bar: type a title, tap phase › site, and it's created there. */
+function QuickAdd(props: { phases: ProjectPhase[]; styles: Styles; c: ThemeColors; onAdd: (title: string, phaseId: string | null) => void }) {
+  const { styles, c } = props;
+  const [title, setTitle] = useState('');
+  const ready = title.trim().length > 0;
+  return (
+    <View style={styles.quickAdd}>
+      <TextInput
+        style={styles.quickInput}
+        value={title}
+        onChangeText={setTitle}
+        placeholder="＋ New task…"
+        placeholderTextColor={c.textMuted}
+      />
+      {ready && (
+        <View style={{ marginTop: 10 }}>
+          <Text style={styles.quickHint}>Where does it go?</Text>
+          <PhasePicker
+            phases={props.phases}
+            value={undefined}
+            allowNone
+            onPick={(id) => {
+              props.onAdd(title.trim(), id);
+              setTitle('');
+            }}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Open tasks of the project without a phase, each sorted with the same two-tap picker. */
+function ToSort(props: { tasks: Task[]; phases: ProjectPhase[]; styles: Styles; onOpen: (id: string) => void; onPick: (taskId: string, phaseId: string) => void }) {
+  const { styles } = props;
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  if (props.tasks.length === 0) return null;
+  const shown = showAll ? props.tasks : props.tasks.slice(0, 5);
+  return (
+    <View style={styles.toSort}>
+      <Text style={styles.toSortTitle}>To sort · {props.tasks.length}</Text>
+      {shown.map((t) => (
+        <View key={t.id}>
+          <View style={styles.taskRow}>
+            <Pressable style={{ flex: 1 }} onPress={() => props.onOpen(t.id)}>
+              <Text style={styles.taskTitle} numberOfLines={1}>
+                {t.title}
+              </Text>
+            </Pressable>
+            <Pressable style={styles.chip} onPress={() => setOpenId(openId === t.id ? null : t.id)}>
+              <Text style={styles.chipText}>{openId === t.id ? 'Close' : 'Sort ›'}</Text>
+            </Pressable>
+          </View>
+          {openId === t.id && (
+            <View style={{ paddingBottom: 10 }}>
+              <PhasePicker
+                phases={props.phases}
+                value={undefined}
+                onPick={(id) => {
+                  setOpenId(null);
+                  if (id) props.onPick(t.id, id);
+                }}
+              />
+            </View>
+          )}
+        </View>
+      ))}
+      {props.tasks.length > 5 && (
+        <Pressable hitSlop={6} onPress={() => setShowAll(!showAll)}>
+          <Text style={styles.link}>{showAll ? 'Show less' : `Show all ${props.tasks.length}`}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -599,6 +719,7 @@ function PhaseCard(props: {
   s: PhaseStatus;
   /** 0 = top-level phase; deeper = sub-phase (no weight or %s). */
   depth: number;
+  parentDate?: string;
   subs: PhaseStatus[];
   children?: ReactNode;
   onAddSub: (name: string, date: string) => void;
@@ -623,6 +744,8 @@ function PhaseCard(props: {
   const [name, setName] = useState(phase.name);
   const [linking, setLinking] = useState(false);
   const [addingSub, setAddingSub] = useState(false);
+  // Setup (sub-phases, %, name, week, finish, delete) sits behind ✎ Edit; daily view = tasks.
+  const [editing, setEditing] = useState(false);
   const top = props.depth === 0;
   const [search, setSearch] = useState('');
   const q = search.trim().toLowerCase();
@@ -657,10 +780,23 @@ function PhaseCard(props: {
           <Text style={[top ? styles.phaseName : styles.subName, phase.done && styles.doneText]} numberOfLines={2}>
             {phase.name}
           </Text>
-          <View style={[styles.badge, { backgroundColor: lv.color + '22' }]}>
-            <Text style={[styles.badgeText, { color: lv.color }]}>{lv.label}</Text>
-          </View>
+          {top ? (
+            <View style={[styles.badge, { backgroundColor: lv.color + '22' }]}>
+              <Text style={[styles.badgeText, { color: lv.color }]}>{lv.label}</Text>
+            </View>
+          ) : (
+            <>
+              {s.total > 0 && (
+                <Text style={styles.meta}>
+                  {s.done}/{s.total}
+                </Text>
+              )}
+              <View style={[styles.subDot, { width: 10, height: 10, borderRadius: 5, backgroundColor: phase.done ? c.textMuted : lv.color }]} />
+            </>
+          )}
         </View>
+        {/* sub-phases only show their week when it differs from the parent's */}
+        {(top || phase.target_date !== props.parentDate) && (
         <View style={styles.phaseMeta}>
           <Text style={styles.metaStrong}>{weekName(phase.target_date)}</Text>
           <Text style={styles.meta}>{weekRange(phase.target_date)}</Text>
@@ -670,12 +806,9 @@ function PhaseCard(props: {
             <View style={styles.weightPill}>
               <Text style={styles.weightPillText}>{pctText(props.weight)} of project</Text>
             </View>
-          ) : s.total > 0 ? (
-            <Text style={styles.meta}>
-              {s.done}/{s.total}
-            </Text>
           ) : null}
         </View>
+        )}
         {top ? (
           <View style={styles.pctRow}>
             <View style={{ flex: 1 }}>
@@ -684,7 +817,7 @@ function PhaseCard(props: {
             <Text style={styles.pctText}>{phase.client_pct == null ? '–' : pctText(phase.client_pct)}</Text>
           </View>
         ) : (
-          s.total > 0 && <Bar styles={styles} pct={s.done / s.total} color={phase.done ? c.textMuted : lv.color} />
+          s.total > 0 && s.done > 0 && <Bar styles={styles} pct={s.done / s.total} color={phase.done ? c.textMuted : lv.color} />
         )}
         {/* sub-phases at a glance (collapsed): one coloured chip each */}
         {!props.expanded && props.subs.length > 0 && (
@@ -740,13 +873,14 @@ function PhaseCard(props: {
           ) : (
             <View style={styles.actions}>
               <Pressable style={styles.chip} onPress={props.onNewTask}>
-                <Text style={styles.chipText}>＋ New task</Text>
+                <Text style={styles.chipText}>＋ Task</Text>
               </Pressable>
               <Pressable style={styles.chip} onPress={() => setLinking(true)}>
                 <Text style={styles.chipText}>🔗 Add existing</Text>
               </Pressable>
-              <Pressable style={styles.chip} onPress={() => setAddingSub(true)}>
-                <Text style={styles.chipText}>＋ Sub-phase</Text>
+              <View style={{ flex: 1 }} />
+              <Pressable style={[styles.chip, editing && styles.chipOn]} onPress={() => setEditing(!editing)} accessibilityLabel="Edit phase">
+                <Text style={[styles.chipText, editing && styles.chipOnText]}>✎ Edit</Text>
               </Pressable>
             </View>
           )}
@@ -764,7 +898,12 @@ function PhaseCard(props: {
             />
           )}
 
+          {editing && (
+          <>
           <View style={styles.divider} />
+          <Pressable style={[styles.chip, { alignSelf: 'flex-start', marginBottom: 10 }]} onPress={() => setAddingSub(true)}>
+            <Text style={styles.chipText}>＋ Sub-phase</Text>
+          </Pressable>
           {top && (
           <View style={styles.pctFields}>
             <PctField label="Weight" value={phase.weight} placeholder={pctText(props.weight)} styles={styles} c={c} onSave={(v) => props.onSave({ weight: v })} />
@@ -791,6 +930,8 @@ function PhaseCard(props: {
               <Text style={[styles.chipText, { color: c.danger }]}>🗑</Text>
             </Pressable>
           </View>
+          </>
+          )}
         </View>
       )}
     </View>
@@ -865,10 +1006,10 @@ function createStyles(c: ThemeColors) {
     track: { position: 'absolute', left: 0, right: 0, top: 20, height: 4, borderRadius: 2, backgroundColor: c.surfaceAlt },
     todayLine: { position: 'absolute', top: 10, width: 2, height: 24, marginLeft: -1, backgroundColor: c.link },
     todayText: { position: 'absolute', top: -8, width: 50, marginLeft: -25, textAlign: 'center', fontSize: 11, fontWeight: '700', color: c.link },
-    marker: { position: 'absolute', top: 13, width: 60, marginLeft: -30, alignItems: 'center' },
+    marker: { position: 'absolute', top: 13, width: 110, marginLeft: -55, alignItems: 'center' },
     markerDot: { width: 18, height: 18, borderRadius: 9, borderWidth: 3, borderColor: c.background, alignItems: 'center', justifyContent: 'center' },
     markerCheck: { fontSize: 8, color: '#ffffff', fontWeight: '700' },
-    markerText: { position: 'absolute', top: 20, fontSize: 11, color: c.textSecondary, fontWeight: '600' },
+    markerText: { position: 'absolute', top: 20, width: 110, textAlign: 'center', fontSize: 11, color: c.textSecondary, fontWeight: '600' },
 
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 18, marginBottom: 8 },
     section: { fontSize: 17, fontWeight: '700', color: c.text },
@@ -878,7 +1019,12 @@ function createStyles(c: ThemeColors) {
 
     phaseCard: { padding: 14, marginBottom: 10, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderLeftWidth: 5 },
     phaseTop: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-    subCard: { padding: 10, marginBottom: 8, borderRadius: 10, backgroundColor: c.background, borderWidth: 1, borderColor: c.border, borderLeftWidth: 4 },
+    quickAdd: { marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
+    quickInput: { fontSize: 16, paddingVertical: 6, color: c.text },
+    quickHint: { fontSize: 11, fontWeight: '700', color: c.textMuted, letterSpacing: 0.5, textTransform: 'uppercase', marginBottom: 6 },
+    toSort: { marginTop: 12, padding: 12, borderRadius: 12, backgroundColor: c.warningBg, borderWidth: 1, borderColor: c.border },
+    toSortTitle: { fontSize: 13, fontWeight: '700', color: c.warning, marginBottom: 2 },
+    subCard: { paddingHorizontal: 10, paddingVertical: 9, marginBottom: 6, borderRadius: 10, backgroundColor: c.background, borderWidth: 1, borderColor: c.border, borderLeftWidth: 4 },
     subName: { flex: 1, fontSize: 15, fontWeight: '600', color: c.text },
     subChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
     subChip: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: c.surfaceAlt, maxWidth: 160 },
