@@ -8,6 +8,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { currentEstimate } from '../lib/estimate';
+import { loadCompletions } from '../lib/fridayReview';
 import { formatDayShort, isMeeting, isRepeatingTask, nextOpenOccurrence, upcomingOccurrences } from '../lib/meetings';
 import { listProjects, listTasks } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
@@ -99,6 +100,8 @@ export default function ClientsScreen() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [plans, setPlans] = useState<(SavedWeekPlan | null)[]>([getCachedWeekPlan(thisWeek), getCachedWeekPlan(nextWeek)]);
   const [monthHours, setMonthHours] = useState<Map<string, number>>(new Map());
+  // task id -> day it was finished (cloud completed_at); falls back to the last change
+  const [finishedOn, setFinishedOn] = useState<Map<string, string>>(new Map());
   const [selectedId, setSelectedId] = useState<string | null>(readSelected());
   const [showOther, setShowOther] = useState(false);
   const [showDone, setShowDone] = useState(false);
@@ -119,6 +122,10 @@ export default function ClientsScreen() {
     setMonthHours(new Map(hours.map((r) => [r.project_id, (r.secs ?? 0) / 3600])));
     setLoading(false);
     if (userId) {
+      const fromIso = fromDateKey(addDaysKey(today, -WINDOW_DAYS)).toISOString();
+      loadCompletions(userId, fromIso, '9999-12-31T00:00:00Z', [])
+        .then((m) => setFinishedOn(new Map([...m].map(([id, iso]) => [id, toDateKey(new Date(iso))]))))
+        .catch(() => {});
       const loaded = await Promise.all([thisWeek, nextWeek].map((w) => loadWeekPlan(userId, w).catch(() => getCachedWeekPlan(w))));
       setPlans(loaded);
     }
@@ -205,9 +212,10 @@ export default function ClientsScreen() {
     (t) => isOpen(t) && !isMeeting(t) && !waitingIds.has(t.id) && !doingIds.has(t.id) && !comingIds.has(t.id)
   );
   const since = addDaysKey(today, -WINDOW_DAYS);
+  const doneOn = (t: Task) => finishedOn.get(t.id) ?? toDateKey(new Date(t.updated_at));
   const done = mine
-    .filter((t) => t.status === 'done' && !isMeeting(t) && t.updated_at.slice(0, 10) >= since)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    .filter((t) => t.status === 'done' && !isMeeting(t) && doneOn(t) >= since)
+    .sort((a, b) => doneOn(b).localeCompare(doneOn(a)));
 
   const open = (id: string) => router.push(`/task/${id}`);
   const hours = monthHours.get(client.id) ?? 0;
@@ -347,7 +355,8 @@ export default function ClientsScreen() {
               <Text style={[styles.itemTitle, { color: c.textSecondary }]} numberOfLines={1}>
                 {t.title}
               </Text>
-              <Text style={styles.meta}>{shortDate(t.updated_at.slice(0, 10))}</Text>
+              {t.total_time_seconds > 0 && <Text style={styles.metaStrong}>⏱ {fmtH(t.total_time_seconds / 3600)}</Text>}
+              <Text style={[styles.meta, styles.doneDate]}>{shortDate(doneOn(t))}</Text>
             </Pressable>
           ))}
         </Fold>
@@ -414,6 +423,7 @@ function createStyles(c: ThemeColors) {
     metaStrong: { fontSize: 13, fontWeight: '600', color: c.textSecondary },
     dot: { width: 10, height: 10, borderRadius: 5 },
     chevron: { fontSize: 18, color: c.textMuted },
+    doneDate: { minWidth: 44, textAlign: 'right' },
     empty: { fontSize: 14, color: c.textMuted, paddingVertical: 8 },
 
     pills: { gap: 8, paddingBottom: 4 },
