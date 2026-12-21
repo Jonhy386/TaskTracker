@@ -38,7 +38,7 @@ export function fromDateKey(key: string): Date {
   return new Date(y, m - 1, d);
 }
 
-function addDays(d: Date, days: number): Date {
+export function addDays(d: Date, days: number): Date {
   const next = new Date(d);
   next.setDate(next.getDate() + days);
   return next;

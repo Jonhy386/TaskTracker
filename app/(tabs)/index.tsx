@@ -26,7 +26,8 @@ import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { withRemainingHours } from '../../lib/planner';
-import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { addDays, fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { effectiveDue, formatDayShort, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
@@ -47,7 +48,7 @@ const isFinished = (t: Task) => t.status === 'done' || t.status === 'cancelled';
 
 // Phone Today: built for a 2-second start. What's running now, a row of
 // project buttons (one tap = time on that project, no task), today's list
-// (meetings, planned and due tasks) and the rest of this week's plan, each
+// (meetings, planned and due tasks), topped up to 5 with the next planned ones, each
 // with ▶. Any other task: 🔍 search (nothing listed until you type) or Tasks.
 function TodayMobile() {
   const db = useSQLiteContext();
@@ -68,7 +69,7 @@ function TodayMobile() {
   const [hasPlan, setHasPlan] = useState(true);
   const [doneCount, setDoneCount] = useState(0);
   const [allChase, setChase] = useState<Task[]>([]);
-  const [allWeek, setWeek] = useState<Task[]>([]);
+  const [allWeek, setWeek] = useState<{ task: Task; next: NextPlanned }[]>([]);
   const [allLate, setLate] = useState<Task[]>([]);
   const [picking, setPicking] = useState(false);
   const [pickSearch, setPickSearch] = useState('');
@@ -104,7 +105,11 @@ function TodayMobile() {
     setMeetings(visible);
 
     // Tasks: planned today (in plan order), then anything else due today.
-    const saved = session ? await loadWeekPlan(session.user.id, toDateKey(startOfWeek(now))) : getCachedWeekPlan(toDateKey(startOfWeek(now)));
+    const monday = toDateKey(startOfWeek(now));
+    const nextMonday = toDateKey(addDays(startOfWeek(now), 7));
+    const [saved, nextSaved] = session
+      ? await Promise.all([loadWeekPlan(session.user.id, monday), loadWeekPlan(session.user.id, nextMonday)])
+      : [getCachedWeekPlan(monday), getCachedWeekPlan(nextMonday)];
     // Hours left (estimate minus time logged), not the hours planned when it was saved.
     const plan = saved ? withRemainingHours(saved, allTasks, now) : null;
     setHasPlan(!!plan);
@@ -129,16 +134,13 @@ function TodayMobile() {
       })
       .sort((a, b) => (effectiveDue(a, skipOff) ?? '').localeCompare(effectiveDue(b, skipOff) ?? ''));
     setLate(late);
-    // Rest of this week's plan (other days, incl. slipped ones), one row per task.
-    const weekIds = new Set<string>();
-    for (const d of plan?.days ?? []) {
-      if (d.date === todayKey) continue;
-      for (const i of d.items) if (!i.meeting && !i.occurrence && !hours.has(i.task_id)) weekIds.add(i.task_id);
-    }
+    // Next planned tasks (slipped days first, then tomorrow on, then next week):
+    // used to top today's list up to 5.
     setWeek(
-      [...weekIds]
-        .map((id) => byId.get(id))
-        .filter((t): t is Task => !!t && !isFinished(t) && !t.waiting_on && !t.blocked && !due.some((d) => d.id === t.id) && !late.some((d) => d.id === t.id))
+      nextPlannedTasks([saved, nextSaved], todayKey)
+        .filter((n) => !hours.has(n.task_id))
+        .map((n) => ({ task: byId.get(n.task_id)!, next: n }))
+        .filter(({ task: t }) => !!t && !isFinished(t) && !t.waiting_on && !t.blocked && !due.some((d) => d.id === t.id) && !late.some((d) => d.id === t.id))
     );
     // Done = finished task, or every occurrence of a repeating task planned today ticked done.
     const doneToday = (t: Task) =>
@@ -168,9 +170,10 @@ function TodayMobile() {
   const meetings = keep(allMeetings);
   const upNext = keep(allUpNext);
   const chase = keep(allChase);
-  const week = keep(allWeek);
+  // Always try to show 5 tasks: today's first, then the next planned ones.
+  const week = allWeek.filter(({ task }) => showPersonal || !isPersonal(task)).slice(0, Math.max(0, TODAY_TARGET - upNext.length));
   const late = keep(allLate);
-  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allWeek, ...allChase, ...allLate].filter(isPersonal).length;
+  const hiddenPersonal = showPersonal ? 0 : [...allMeetings, ...allUpNext, ...allWeek.map((w) => w.task), ...allChase, ...allLate].filter(isPersonal).length;
   // One-tap project buttons: open work projects.
   const quickProjects = projects.filter((p) => !p.is_closed && p.kind === 'work');
 
@@ -433,8 +436,8 @@ function TodayMobile() {
 
         {week.length > 0 && (
           <>
-            <Text style={[styles.sectionTitle, { marginTop: 4 }]}>This week</Text>
-            <View style={styles.list}>{week.map((t) => taskRow(t, ''))}</View>
+            <Text style={[styles.sectionTitle, { marginTop: 4 }]}>Next</Text>
+            <View style={styles.list}>{week.map(({ task, next }) => taskRow(task, ` · ${nextPlannedTag(next)}`))}</View>
           </>
         )}
 

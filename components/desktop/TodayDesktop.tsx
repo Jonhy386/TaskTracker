@@ -29,7 +29,8 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
-import { startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { addDays, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { ElapsedTime } from '../ElapsedTime';
 import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
@@ -58,8 +59,8 @@ export function TodayDesktop() {
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
-  // Rest of this week's plan (other days, incl. slipped ones), one row per task, like the phone.
-  const [weekIds, setWeekIds] = useState<string[]>([]);
+  // Next planned tasks (slipped days, tomorrow on, next week), to top today up to 5, like the phone.
+  const [nextPlanned, setNextPlanned] = useState<NextPlanned[]>([]);
   // Personal tasks stay hidden unless asked for (the app is mainly for work).
   const [showPersonal, setShowPersonal] = useState(false);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
@@ -89,7 +90,10 @@ export function TodayDesktop() {
     setTodaySeconds(dayTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setWeekSeconds(weekTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setNewProject((p) => p || projectRows.find((x) => !x.is_closed && x.kind === 'work')?.id || projectRows[0]?.id || '');
-    const saved = session ? await loadWeekPlan(session.user.id, monday) : getCachedWeekPlan(monday);
+    const nextMonday = toDateKey(addDays(startOfWeek(now), 7));
+    const [saved, nextSaved] = session
+      ? await Promise.all([loadWeekPlan(session.user.id, monday), loadWeekPlan(session.user.id, nextMonday)])
+      : [getCachedWeekPlan(monday), getCachedWeekPlan(nextMonday)];
     // Hours left, not the hours planned when the plan was saved.
     const plan = saved ? withRemainingHours(saved, all) : null;
     // Waits for another task that isn't done yet: hidden until it unlocks.
@@ -98,12 +102,7 @@ export function TodayDesktop() {
     const todayItems = plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null;
     setPlanned(todayItems);
     const todayIds = new Set((todayItems ?? []).map((i) => i.task_id));
-    const rest = new Set<string>();
-    for (const d of plan?.days ?? []) {
-      if (d.date === today) continue;
-      for (const i of d.items) if (!i.meeting && !i.occurrence && !todayIds.has(i.task_id) && !blocked.has(i.task_id)) rest.add(i.task_id);
-    }
-    setWeekIds([...rest]);
+    setNextPlanned(nextPlannedTasks([saved, nextSaved], today).filter((n) => !todayIds.has(n.task_id) && !blocked.has(n.task_id)));
   }, [db, session]);
 
   useRemoteRefresh(reload);
@@ -135,10 +134,17 @@ export function TodayDesktop() {
     .sort((a, b) => (dueOf(a) ?? '').localeCompare(dueOf(b) ?? ''));
   const plannedHours = (planned ?? []).reduce((x, i) => x + i.hours, 0);
   const shownElsewhere = new Set([...dueToday, ...overdue].map((t) => t.id));
-  const allWeek = weekIds
-    .map((id) => taskById.get(id))
-    .filter((t): t is Task => !!t && isOpen(t) && !t.waiting_on && !t.blocked && !shownElsewhere.has(t.id));
-  const week = allWeek.filter(shown);
+  const allNext = nextPlanned
+    .map((n) => ({ task: taskById.get(n.task_id)!, next: n }))
+    .filter(({ task: t }) => !!t && isOpen(t) && !t.waiting_on && !t.blocked && !shownElsewhere.has(t.id));
+  // Always try to show 5 tasks: today's open ones first, then the next planned ones.
+  const openToday =
+    (planned ?? []).filter((i) => {
+      const t = taskById.get(i.task_id);
+      return !!t && isOpen(t) && !occurrenceDone(t, i.occurrence);
+    }).length + dueToday.length;
+  const allWeek = allNext.map((n) => n.task);
+  const week = allNext.filter(({ task }) => shown(task)).slice(0, Math.max(0, TODAY_TARGET - openToday));
   // Waiting on someone else and the date has come: chase them.
   const chase = open
     .filter((t) => !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
@@ -398,8 +404,8 @@ export function TodayDesktop() {
         )}
 
         {week.length > 0 && (
-          <Section s={s} title="This week" count={week.length}>
-            {week.map((t) => row(t))}
+          <Section s={s} title="Next" count={week.length}>
+            {week.map(({ task, next }) => row(task, <Text style={s.hours}>{nextPlannedTag(next)}</Text>))}
           </Section>
         )}
 
