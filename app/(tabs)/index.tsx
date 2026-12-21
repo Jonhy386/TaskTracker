@@ -29,7 +29,7 @@ import { withRemainingHours } from '../../lib/planner';
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { MeetingLogButton } from '../../components/MeetingLogButton';
-import { effectiveDue, formatDayShort, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
+import { effectiveDue, formatDayShort, meetingDoneOn, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
 import { PausedTimers } from '../../components/PausedTimers';
@@ -90,7 +90,7 @@ function TodayMobile() {
     // Meetings: hide the ones that are over and already logged.
     const nowHm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     const todays = allTasks
-      .filter((t) => occursOn(t, todayKey))
+      .filter((t) => occursOn(t, todayKey) && !meetingDoneOn(t, todayKey))
       .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
     const visible: Task[] = [];
     for (const m of todays) {
