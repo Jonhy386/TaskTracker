@@ -248,3 +248,19 @@ alter table user_settings add column if not exists categories text[]; -- seeded 
 -- projects.next_action_task_id, project_phases, tasks.phase_id,
 -- weekly_objectives.phase_id.
 -- See migrations/2026-12-objective-colors.sql: objective status is achieved / in_progress / blocked.
+-- See migrations/2026-12-slipped-tasks.sql: week_plan_baselines.slip_decisions (Friday review "Slipped" step).
+
+-- See migrations/2026-12-ideas-done.sql: ideas.done_at (null = open; set = done, hidden by default).
+alter table ideas add column if not exists done_at timestamptz;
+
+-- See migrations/2026-12-revised-estimate.sql: tasks.revised_estimate_hours (updated
+-- estimate once time is logged; widget_now() uses it).
+alter table tasks add column if not exists revised_estimate_hours numeric;
+
+-- See migrations/2026-12-others-tasks.sql: tasks.assignee (someone else does it;
+-- null = me). Reminders only: widget_now() skips them.
+alter table tasks add column if not exists assignee text;
+
+-- See migrations/2026-12-task-dependencies.sql: tasks.waits_for (ids of the tasks
+-- this one waits for; locked out of Today / Plan my week until they are done).
+alter table tasks add column if not exists waits_for text;

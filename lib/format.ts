@@ -23,19 +23,29 @@ export function formatDuration(totalSeconds: number): string {
   return `${s}s`;
 }
 
-export function formatDateDMY(dateStr: string): string {
-  const [year, month, day] = dateStr.split('-');
-  return `${day}/${month}/${year}`;
+const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// One date style everywhere: "23 Dec" (the year only when it isn't this year).
+
+/** 'YYYY-MM-DD' -> "23 Dec". */
+export function shortDate(dateStr: string): string {
+  const [, month, day] = dateStr.split('-');
+  return `${Number(day)} ${MONTHS_SHORT[Number(month) - 1]}`;
 }
 
+/** 'YYYY-MM-DD' -> "23 Dec", or "23 Dec 2027" when it isn't this year. */
+export function formatDateDMY(dateStr: string): string {
+  const year = Number(dateStr.slice(0, 4));
+  return year === new Date().getFullYear() ? shortDate(dateStr) : `${shortDate(dateStr)} ${year}`;
+}
+
+/** ISO time -> "23 Dec 14:05" (year added when it isn't this year). */
 export function formatDateTimeDMY(isoDatetime: string): string {
   const date = new Date(isoDatetime);
-  const day = String(date.getDate()).padStart(2, '0');
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const year = date.getFullYear();
+  const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   const hours = String(date.getHours()).padStart(2, '0');
   const minutes = String(date.getMinutes()).padStart(2, '0');
-  return `${day}/${month}/${year} ${hours}:${minutes}`;
+  return `${formatDateDMY(key)} ${hours}:${minutes}`;
 }
 
 export function formatTimeOnly(isoDatetime: string): string {

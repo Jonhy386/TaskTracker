@@ -3,7 +3,7 @@ import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatHours } from '../../lib/format';
+import { formatDateDMY, formatHours, shortDate } from '../../lib/format';
 import { remainingHours } from '../../lib/planner';
 import { effectiveDue, isRepeatingTask } from '../../lib/meetings';
 import { getDayProjectTotals, listProjects, listTasks } from '../../lib/queries';
@@ -15,6 +15,7 @@ import { loadRegisteredDays, pendingRegistration, REGISTRATION_LOOKBACK_DAYS } f
 import { fromDateKey, isWorkDay, startOfWeek, toDateKey, workWeek } from '../../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../../lib/workSettings';
 import { useIsDesktop } from '../../lib/useDesktop';
+import { currentEstimate } from '../../lib/estimate';
 
 const TREND_WEEKS = 6;
 const TREND_DAYS = 6;
@@ -158,8 +159,8 @@ export default function DashboardScreen() {
       planTotal: round1(planTotal),
       overdue: openWork.filter((t) => t.due_date && t.due_date < todayKey).sort(byDue),
       dueThisWeek: openWork.filter((t) => t.due_date && t.due_date >= todayKey && t.due_date <= weekEnd).sort(byDue),
-      noEstimate: openWork.filter((t) => t.estimate_hours == null),
-      overEstimate: openWork.filter((t) => !isRepeatingTask(t) && t.estimate_hours != null && remainingHours(t) <= 0),
+      noEstimate: openWork.filter((t) => currentEstimate(t) == null),
+      overEstimate: openWork.filter((t) => !isRepeatingTask(t) && currentEstimate(t) != null && remainingHours(t) <= 0),
       openWork,
       byProject: [...perProject.entries()]
         .map(([id, hours]) => ({ project: projects.get(id)!, hours: round1(hours) }))
@@ -194,7 +195,7 @@ export default function DashboardScreen() {
   } else if (data.toRegister.length > 0) {
     next = {
       text: `${data.toRegister.length} day${data.toRegister.length > 1 ? 's' : ''} to register in the company system`,
-      action: 'Time Report',
+      action: 'Time report',
       to: `/reports?day=${data.toRegister[0]}`,
       tone: 'info',
     };
@@ -220,7 +221,7 @@ export default function DashboardScreen() {
   const maxProject = Math.max(1, ...data.byProject.map((p) => p.hours));
   const points: TrendPoint[] =
     trendMode === 'weeks'
-      ? data.trend.map((w) => ({ key: w.weekStart, label: formatDateDMY(w.weekStart).slice(0, 5), logged: w.logged, capacity: w.capacity }))
+      ? data.trend.map((w) => ({ key: w.weekStart, label: shortDate(w.weekStart), logged: w.logged, capacity: w.capacity }))
       : data.dayTrend;
   const maxTrend = Math.max(1, ...points.map((w) => Math.max(w.logged, w.capacity)));
   const isCurrent = (p: TrendPoint, i: number) =>
@@ -303,7 +304,7 @@ export default function DashboardScreen() {
                 </Text>
                 <Text style={[styles.listMeta, late && styles.lateText]}>
                   {late ? '⚠ ' : ''}
-                  {formatDateDMY(t.due_date!).slice(0, 5)}
+                  {shortDate(t.due_date!)}
                 </Text>
               </Pressable>
             );

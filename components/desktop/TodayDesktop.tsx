@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { TaskDetail } from '../../app/task/[id]';
 import { formatDuration, formatHours } from '../../lib/format';
-import { formatMeetingTime, occurrenceDone, occursOn } from '../../lib/meetings';
+import { formatMeetingTime, meetingDoneOn, occurrenceDone, occursOn } from '../../lib/meetings';
 import { withRemainingHours, type PlanItem } from '../../lib/planner';
 import {
   createTask,
@@ -29,7 +29,8 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
-import { startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { addDays, startOfWeek, toDateKey } from '../../lib/workCalendar';
+import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { ElapsedTime } from '../ElapsedTime';
 import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
@@ -58,12 +59,13 @@ export function TodayDesktop() {
   const [todaySeconds, setTodaySeconds] = useState(0);
   const [weekSeconds, setWeekSeconds] = useState(0);
   const [planned, setPlanned] = useState<PlanItem[] | null>(null);
+  // Next planned tasks (slipped days, tomorrow on, next week), to top today up to 5, like the phone.
+  const [nextPlanned, setNextPlanned] = useState<NextPlanned[]>([]);
   // Personal tasks stay hidden unless asked for (the app is mainly for work).
   const [showPersonal, setShowPersonal] = useState(false);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [pick, setPick] = useState('');
-  const [pickFocused, setPickFocused] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newProject, setNewProject] = useState('');
 
@@ -88,10 +90,19 @@ export function TodayDesktop() {
     setTodaySeconds(dayTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setWeekSeconds(weekTotals.reduce((x, r) => x + (r.total_seconds ?? 0), 0));
     setNewProject((p) => p || projectRows.find((x) => !x.is_closed && x.kind === 'work')?.id || projectRows[0]?.id || '');
-    const saved = session ? await loadWeekPlan(session.user.id, monday) : getCachedWeekPlan(monday);
+    const nextMonday = toDateKey(addDays(startOfWeek(now), 7));
+    const [saved, nextSaved] = session
+      ? await Promise.all([loadWeekPlan(session.user.id, monday), loadWeekPlan(session.user.id, nextMonday)])
+      : [getCachedWeekPlan(monday), getCachedWeekPlan(nextMonday)];
     // Hours left, not the hours planned when the plan was saved.
     const plan = saved ? withRemainingHours(saved, all) : null;
-    setPlanned(plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting) : null);
+    // Waits for another task that isn't done yet: hidden until it unlocks.
+    // Waiting on someone else: hidden too (it shows under "Time to chase" once its date comes).
+    const blocked = new Set(all.filter((t) => t.blocked || t.waiting_on).map((t) => t.id));
+    const todayItems = plan ? (plan.days.find((d) => d.date === today)?.items ?? []).filter((i) => !i.meeting && !blocked.has(i.task_id)) : null;
+    setPlanned(todayItems);
+    const todayIds = new Set((todayItems ?? []).map((i) => i.task_id));
+    setNextPlanned(nextPlannedTasks([saved, nextSaved], today).filter((n) => !todayIds.has(n.task_id) && !blocked.has(n.task_id)));
   }, [db, session]);
 
   useRemoteRefresh(reload);
@@ -108,20 +119,32 @@ export function TodayDesktop() {
   const isPersonal = (t: Task) => projectById.get(t.project_id)?.kind === 'personal';
   const shown = (t: Task) => showPersonal || !isPersonal(t);
   const allMeetings = tasks
-    .filter((t) => occursOn(t, todayKey))
+    .filter((t) => occursOn(t, todayKey) && !meetingDoneOn(t, todayKey))
     .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
   const meetings = allMeetings.filter(shown);
   const plannedIds = new Set((planned ?? []).map((i) => i.task_id));
-  const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting');
+  const allOpen = tasks.filter((t) => isOpen(t) && t.task_type !== 'meeting' && !t.blocked);
   const open = allOpen.filter(shown);
-  const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id));
+  const dueToday = open.filter((t) => dueOf(t) === todayKey && !plannedIds.has(t.id) && !t.waiting_on);
   const overdue = open
     .filter((t) => {
       const d = dueOf(t);
-      return !!d && d < todayKey && !plannedIds.has(t.id);
+      return !!d && d < todayKey && !plannedIds.has(t.id) && !t.waiting_on;
     })
     .sort((a, b) => (dueOf(a) ?? '').localeCompare(dueOf(b) ?? ''));
   const plannedHours = (planned ?? []).reduce((x, i) => x + i.hours, 0);
+  const shownElsewhere = new Set([...dueToday, ...overdue].map((t) => t.id));
+  const allNext = nextPlanned
+    .map((n) => ({ task: taskById.get(n.task_id)!, next: n }))
+    .filter(({ task: t }) => !!t && isOpen(t) && !t.waiting_on && !t.blocked && !shownElsewhere.has(t.id));
+  // Always try to show 5 tasks: today's open ones first, then the next planned ones.
+  const openToday =
+    (planned ?? []).filter((i) => {
+      const t = taskById.get(i.task_id);
+      return !!t && isOpen(t) && !occurrenceDone(t, i.occurrence);
+    }).length + dueToday.length;
+  const allWeek = allNext.map((n) => n.task);
+  const week = allNext.filter(({ task }) => shown(task)).slice(0, Math.max(0, TODAY_TARGET - openToday));
   // Waiting on someone else and the date has come: chase them.
   const chase = open
     .filter((t) => !!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey)
@@ -130,21 +153,30 @@ export function TodayDesktop() {
   const hiddenPersonal = showPersonal
     ? 0
     : allMeetings.filter(isPersonal).length +
+      allWeek.filter(isPersonal).length +
       allOpen.filter((t) => {
         if (!isPersonal(t) || plannedIds.has(t.id)) return false;
         const d = dueOf(t);
-        return (!!d && d <= todayKey) || (!!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey);
+        return (!!d && d <= todayKey && !t.waiting_on) || (!!t.waiting_on && !!t.waiting_until && t.waiting_until <= todayKey);
       }).length;
 
   // Start-a-timer search: planned today first, then in progress, then work.
   const q = pick.trim().toLowerCase();
   const pickRank = (t: Task) =>
     (plannedIds.has(t.id) ? 0 : 4) + (t.status === 'in_progress' ? 0 : 2) + (projectById.get(t.project_id)?.kind === 'work' ? 0 : 1);
-  // Pick a task: work tasks only.
-  const pickList = allOpen
-    .filter((t) => t.id !== running?.task_id && !isPersonal(t) && (!q || t.title.toLowerCase().includes(q)))
-    .sort((a, b) => pickRank(a) - pickRank(b))
-    .slice(0, 7);
+  // Search (same as the phone): nothing listed until you type; matches task or
+  // project name; work tasks unless personal is shown.
+  const pickList = !q
+    ? []
+    : allOpen
+        .filter(
+          (t) =>
+            t.id !== running?.task_id &&
+            shown(t) &&
+            ((projectById.get(t.project_id)?.name ?? '') + ' ' + t.title).toLowerCase().includes(q)
+        )
+        .sort((a, b) => pickRank(a) - pickRank(b))
+        .slice(0, 7);
 
   async function toggleTimer(task: Task) {
     if (running?.task_id === task.id) await stopTimer(db, running.id);
@@ -158,7 +190,6 @@ export function TodayDesktop() {
   async function startFromPick(task: Task) {
     await startTimer(db, task.id);
     setPick('');
-    setPickFocused(false);
     reload();
   }
   async function addForToday() {
@@ -245,17 +276,15 @@ export function TodayDesktop() {
               style={s.pickInput}
               value={pick}
               onChangeText={setPick}
-              onFocus={() => setPickFocused(true)}
-              onBlur={() => setTimeout(() => setPickFocused(false), 200)}
               onSubmitEditing={() => pickList[0] && startFromPick(pickList[0])}
               placeholder={
                 running
-                  ? "⇄  Interrupted? Type a task to switch to (this one pauses, Stop brings it back)"
-                  : "⏱  What are you working on? Type to start a timer"
+                  ? "🔍  Switch to a task…"
+                  : "🔍  Any task…"
               }
               placeholderTextColor={c.textMuted}
             />
-            {(pickFocused || !!q) && (
+            {!!q && (
               <View style={s.pickList}>
                 {pickList.length === 0 ? (
                   <Text style={s.muted}>No open tasks match.</Text>
@@ -280,25 +309,29 @@ export function TodayDesktop() {
                 )}
               </View>
             )}
-            {!running && <View style={s.chips}>
-              <Text style={s.muted}>Or a whole project:</Text>
+            {/* One click = time on a whole project (assign it later), like the phone's ▶ buttons. */}
+            <View style={s.chips}>
               {projects
-                .filter((p) => !p.is_closed && p.kind !== 'personal')
-                .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'work' ? -1 : 1))
-                .map((p) => (
-                  <Pressable
-                    key={p.id}
-                    style={(st) => [s.chip, (st as { hovered?: boolean }).hovered && s.pickRowHover]}
-                    onPress={async () => {
-                      await startProjectTimer(db, p.id);
-                      reload();
-                    }}
-                  >
-                    <View style={[s.dot, { backgroundColor: p.color }]} />
-                    <Text style={s.chipText}>{p.name}</Text>
-                  </Pressable>
-                ))}
-            </View>}
+                .filter((p) => !p.is_closed && p.kind === 'work')
+                .map((p) => {
+                  const on = !!running && !running.task_id && running.project_id === p.id;
+                  return (
+                    <Pressable
+                      key={p.id}
+                      style={(st) => [s.chip, (st as { hovered?: boolean }).hovered && s.pickRowHover, on && { backgroundColor: p.color, borderColor: p.color }]}
+                      onPress={async () => {
+                        if (on) return;
+                        await startProjectTimer(db, p.id);
+                        reload();
+                      }}
+                    >
+                      <Text style={[s.chipText, on && { color: '#fff' }]}>{on ? '●' : '▶'}</Text>
+                      <View style={[s.dot, { backgroundColor: on ? '#fff' : p.color }]} />
+                      <Text style={[s.chipText, on && { color: '#fff' }]}>{p.name}</Text>
+                    </Pressable>
+                  );
+                })}
+            </View>
           </View>
         )}
 
@@ -365,8 +398,14 @@ export function TodayDesktop() {
         )}
 
         {overdue.length > 0 && (
-          <Section s={s} title="Overdue" count={overdue.length} danger>
+          <Section s={s} title="Late" count={overdue.length} danger>
             {overdue.map((t) => row(t))}
+          </Section>
+        )}
+
+        {week.length > 0 && (
+          <Section s={s} title="Next" count={week.length}>
+            {week.map(({ task, next }) => row(task, <Text style={s.hours}>{nextPlannedTag(next)}</Text>))}
           </Section>
         )}
 

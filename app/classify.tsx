@@ -12,6 +12,7 @@ import { listProjects, updateTask } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
+import { currentEstimate } from '../lib/estimate';
 
 export default function ClassifyScreen() {
   const db = useSQLiteContext();
@@ -59,7 +60,7 @@ export default function ClassifyScreen() {
             {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
             <Text style={styles.meta} numberOfLines={1}>
               {p?.name ?? 'No project'}
-              {t.estimate_hours != null ? ` · est ${formatHours(t.estimate_hours)}` : ''}
+              {currentEstimate(t) != null ? ` · est ${formatHours(currentEstimate(t)!)}` : ''}
               {t.total_time_seconds > 0 ? ` · logged ${formatDuration(t.total_time_seconds)}` : ''}
             </Text>
           </View>

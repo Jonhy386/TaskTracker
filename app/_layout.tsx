@@ -97,12 +97,12 @@ export default function RootLayout() {
         >
           <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           <Stack.Screen name="task/[id]" options={{ title: 'Task' }} />
-          <Stack.Screen name="new-task" options={{ title: 'New Task', presentation: 'modal' }} />
+          <Stack.Screen name="new-task" options={{ title: 'New task', presentation: 'modal' }} />
           <Stack.Screen
             name="capture"
-            options={{ title: 'Quick Add', presentation: 'modal' }}
+            options={{ title: 'Quick add', presentation: 'modal' }}
           />
-          <Stack.Screen name="needs-review" options={{ title: 'Needs Review' }} />
+          <Stack.Screen name="needs-review" options={{ title: 'Needs review' }} />
           <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           <Stack.Screen name="tasks" options={{ title: 'Tasks' }} />
           <Stack.Screen name="ideas" options={{ title: 'Ideas' }} />
@@ -111,13 +111,16 @@ export default function RootLayout() {
           <Stack.Screen name="classify" options={{ title: 'Unclassified tasks' }} />
           <Stack.Screen name="friday-review" options={{ title: 'Friday review' }} />
           <Stack.Screen name="project-plans" options={{ title: 'Project plans' }} />
+          <Stack.Screen name="gantt" options={{ title: 'Gantt' }} />
+          <Stack.Screen name="project-board" options={{ title: 'Project board (new)' }} />
+          <Stack.Screen name="clients" options={{ title: 'Client view' }} />
           <Stack.Screen
             name="edit-session"
-            options={{ title: 'Time Entry', presentation: 'modal' }}
+            options={{ title: 'Time entry', presentation: 'modal' }}
           />
           <Stack.Screen
             name="split-time"
-            options={{ title: 'Split Time', presentation: 'modal' }}
+            options={{ title: 'Split time', presentation: 'modal' }}
           />
         </Stack>
         </View>

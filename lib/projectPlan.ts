@@ -15,6 +15,7 @@ import { remainingHours } from './planner';
 import { supabase } from './supabase';
 import type { Project, Task } from './types';
 import { fromDateKey, isWorkDay, toDateKey, type WorkSettings } from './workCalendar';
+import { currentEstimate } from './estimate';
 
 export interface ProjectPhase {
   id: string;
@@ -23,6 +24,14 @@ export interface ProjectPhase {
   /** 'YYYY-MM-DD' (required: a plan without dates is nothing). */
   target_date: string;
   done: boolean;
+  /** The phase this one sits inside (null = top-level phase of the project). Any depth. */
+  parent_id: string | null;
+  /** % of the whole project this phase is worth (null = share what's left evenly). */
+  weight: number | null;
+  /** % done as the client sees it (the one that gets paid). Typed in, never computed. */
+  client_pct: number | null;
+  /** % done in João's own view. Typed in, never computed. */
+  my_pct: number | null;
   sort: number;
   created_by: string | null;
   created_at: string;
@@ -59,7 +68,7 @@ function writeCache(list: ProjectPhase[]) {
 
 // ---------- phases ----------
 
-const COLUMNS = 'id, project_id, name, target_date, done, sort, created_by, created_at, updated_at';
+const COLUMNS = 'id, project_id, parent_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
 
 export const sortPhases = (list: ProjectPhase[]) =>
   [...list].sort(
@@ -70,14 +79,17 @@ export const sortPhases = (list: ProjectPhase[]) =>
 export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
   const { data, error } = await supabase.from('project_phases').select(COLUMNS).eq('user_id', userId);
   if (error || !data) return readCache() ?? [];
-  const list = sortPhases((data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done })));
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  const list = sortPhases(
+    (data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) }))
+  );
   writeCache(list);
   return list;
 }
 
 export async function createPhase(
   userId: string,
-  fields: { project_id: string; name: string; target_date: string }
+  fields: { project_id: string; name: string; target_date: string; parent_id?: string | null }
 ): Promise<ProjectPhase> {
   const now = new Date().toISOString();
   const row: ProjectPhase = {
@@ -85,7 +97,11 @@ export async function createPhase(
     project_id: fields.project_id,
     name: fields.name.trim(),
     target_date: fields.target_date,
+    parent_id: fields.parent_id ?? null,
     done: false,
+    weight: null,
+    client_pct: null,
+    my_pct: null,
     sort: Date.now() % 1_000_000_000,
     created_by: null,
     created_at: now,
@@ -99,7 +115,7 @@ export async function createPhase(
 export async function updatePhase(
   userId: string,
   id: string,
-  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done'>>
+  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('project_phases')
@@ -109,10 +125,52 @@ export async function updatePhase(
   if (error) throw error;
 }
 
+/** Ids of a phase and every phase inside it, at any depth. */
+export function phaseAndDescendants(phases: ProjectPhase[], id: string): Set<string> {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const p of phases) if (p.parent_id && out.has(p.parent_id) && !out.has(p.id)) (out.add(p.id), (grew = true));
+  }
+  return out;
+}
+
 /** Deletes a phase (unlink its tasks first with updateTask). */
 export async function deletePhase(userId: string, id: string): Promise<void> {
   const { error } = await supabase.from('project_phases').delete().eq('user_id', userId).eq('id', id);
   if (error) throw error;
+}
+
+// ---------- project % done (manual) ----------
+
+/**
+ * Weight of each phase in the project: its own weight when set; phases without
+ * one share what's left of 100% evenly.
+ */
+export function phaseWeights(phases: ProjectPhase[]): Map<string, number> {
+  const set = phases.filter((p) => p.weight != null);
+  const unset = phases.filter((p) => p.weight == null);
+  const left = Math.max(0, 100 - set.reduce((s, p) => s + (p.weight ?? 0), 0));
+  const out = new Map<string, number>();
+  for (const p of set) out.set(p.id, p.weight ?? 0);
+  for (const p of unset) out.set(p.id, unset.length ? left / unset.length : 0);
+  return out;
+}
+
+/** Project % done (0-100) by client and by João: sum of phase weight x phase %. */
+export function projectProgress(all: ProjectPhase[]): { client: number; mine: number; weightTotal: number } {
+  const phases = all.filter((p) => !p.parent_id);
+  const w = phaseWeights(phases);
+  let client = 0;
+  let mine = 0;
+  for (const p of phases) {
+    const wt = w.get(p.id) ?? 0;
+    client += (wt * (p.client_pct ?? 0)) / 100;
+    mine += (wt * (p.my_pct ?? 0)) / 100;
+  }
+  const weightTotal = [...w.values()].reduce((s, x) => s + x, 0);
+  return { client: Math.round(client * 10) / 10, mine: Math.round(mine * 10) / 10, weightTotal: Math.round(weightTotal * 10) / 10 };
 }
 
 // ---------- progress and risk ----------
@@ -178,7 +236,7 @@ export function capacityBetween(
 
 /** Open hours left on a task (0 when used up); null when it has no estimate. */
 function hoursLeft(t: Task): number | null {
-  if (t.estimate_hours == null) return null;
+  if (currentEstimate(t) == null) return null;
   return Math.max(0, remainingHours(t));
 }
 
@@ -194,7 +252,8 @@ export function phaseStatuses(opts: {
   const today = opts.today ?? toDateKey(new Date());
   const projectsById = new Map(projects.map((p) => [p.id, p]));
   const phasesById = new Map(phases.map((p) => [p.id, p]));
-  const work = tasks.filter((t) => !isMeeting(t) && !isRepeatingTask(t));
+  // Someone else's tasks are reminders only: they don't count toward risk or progress.
+  const work = tasks.filter((t) => !isMeeting(t) && !isRepeatingTask(t) && !t.assignee?.trim());
   const byPhase = new Map<string, Task[]>();
   for (const t of work) {
     if (!t.phase_id || !phasesById.has(t.phase_id)) continue;
@@ -202,10 +261,12 @@ export function phaseStatuses(opts: {
   }
   const out = new Map<string, PhaseStatus>();
   for (const phase of phases) {
-    const linked = (byPhase.get(phase.id) ?? []).filter((t) => t.status !== 'cancelled');
+    // A phase's work includes the tasks of the phases inside it.
+    const ids = phaseAndDescendants(phases, phase.id);
+    const linked = [...ids].flatMap((id) => byPhase.get(id) ?? []).filter((t) => t.status !== 'cancelled');
     const open = linked.filter(isOpen);
     const remaining = round(open.reduce((s, t) => s + (hoursLeft(t) ?? 0), 0));
-    const noEstimate = open.filter((t) => t.estimate_hours == null).length;
+    const noEstimate = open.filter((t) => currentEstimate(t) == null).length;
     const capacity = capacityBetween(settings, tasks, projectsById, today, phase.target_date);
     // Everything else that has to be done by the same date competes for that time.
     let committed = 0;
@@ -256,7 +317,7 @@ const fmt = (h: number) => `${Math.round(h * 10) / 10}h`;
 
 // ---------- next action ----------
 
-export type NextActionProblem = 'missing' | 'finished' | 'waiting' | null;
+export type NextActionProblem = 'missing' | 'finished' | 'waiting' | 'locked' | null;
 
 /** Why a managed project's next action needs attention (null = fine). */
 export function nextActionProblem(project: Project, tasksById: Map<string, Task>): NextActionProblem {
@@ -265,6 +326,7 @@ export function nextActionProblem(project: Project, tasksById: Map<string, Task>
   if (!t || t.project_id !== project.id) return 'missing';
   if (!isOpen(t)) return 'finished';
   if (t.waiting_on) return 'waiting';
+  if (t.blocked) return 'locked';
   return null;
 }
 
@@ -272,11 +334,12 @@ export const NEXT_ACTION_PROBLEM_TEXT: Record<Exclude<NextActionProblem, null>, 
   missing: 'has nothing to do next',
   finished: 'its next action is finished',
   waiting: 'its next action is waiting on someone',
+  locked: 'its next action waits for another task',
 };
 
 /** Open tasks a project's next action can be picked from (not meetings, not waiting first). */
 export function nextActionCandidates(project: Project, tasks: Task[]): Task[] {
   return tasks
     .filter((t) => t.project_id === project.id && isOpen(t) && !isMeeting(t))
-    .sort((a, b) => Number(!!a.waiting_on) - Number(!!b.waiting_on) || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'));
+    .sort((a, b) => Number(!!a.waiting_on || !!a.blocked) - Number(!!b.waiting_on || !!b.blocked) || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'));
 }

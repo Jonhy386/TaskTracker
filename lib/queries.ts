@@ -78,11 +78,42 @@ export async function closeProject(db: SQLiteDatabase, projectId: string): Promi
 
 // --- Tasks ---
 
+/**
+ * Task columns plus `blocked`: 1 while any task it waits for (waits_for, set in
+ * Project plans) is still open. Blocked tasks stay out of Today and Plan my week.
+ */
+export const TASK_COLS = `*, EXISTS (SELECT 1 FROM tasks d WHERE tasks.waits_for IS NOT NULL AND d.status IN ('not_started', 'in_progress')
+  AND (',' || tasks.waits_for || ',') LIKE ('%,' || d.id || ',%')) AS blocked`;
+/** Waiting for another task that is still open (see TASK_COLS). */
+export const isBlocked = (t: Pick<Task, 'blocked'>) => !!t.blocked;
+/** Ids in a task's waits_for. */
+export const waitsForIds = (t: Pick<Task, 'waits_for'>) =>
+  (t.waits_for ?? '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** SQL: the task is mine (not someone else's). */
+export const NOT_OTHERS = "(assignee IS NULL OR TRIM(assignee) = '')";
+/** Someone else does this task: a reminder only (no time, planning or estimates). */
+export const isOthers = (t: Pick<Task, 'assignee'>) => !!t.assignee?.trim();
+
+/** Open tasks someone else does, for reminders. */
+export async function listOthersTasks(db: SQLiteDatabase): Promise<Task[]> {
+  return db.getAllAsync<Task>(
+    `SELECT ${TASK_COLS} FROM tasks WHERE NOT ${NOT_OTHERS} AND status IN ('not_started', 'in_progress')
+     ORDER BY due_date IS NULL, due_date ASC, created_at DESC`
+  );
+}
+
 export async function listTasks(
   db: SQLiteDatabase,
-  filters: { projectId?: string; status?: TaskStatus; search?: string } = {}
+  filters: { projectId?: string; status?: TaskStatus; search?: string; includeOthers?: boolean } = {}
 ): Promise<Task[]> {
   const clauses: string[] = [];
+  // Someone else's tasks are reminders only: left out unless a screen asks for them
+  // (Project plans only).
+  if (!filters.includeOthers) clauses.push(NOT_OTHERS);
   const params: string[] = [];
   if (filters.projectId) {
     clauses.push('project_id = ?');
@@ -101,21 +132,21 @@ export async function listTasks(
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db.getAllAsync<Task>(
-    `SELECT * FROM tasks ${where} ORDER BY due_date IS NULL, due_date ASC, created_at DESC`,
+    `SELECT ${TASK_COLS} FROM tasks ${where} ORDER BY due_date IS NULL, due_date ASC, created_at DESC`,
     ...params
   );
 }
 
 export async function listPendingTasksWithDueDate(db: SQLiteDatabase): Promise<Task[]> {
   return db.getAllAsync<Task>(
-    `SELECT * FROM tasks
-     WHERE due_date IS NOT NULL AND status IN ('not_started', 'in_progress')
+    `SELECT ${TASK_COLS} FROM tasks
+     WHERE due_date IS NOT NULL AND status IN ('not_started', 'in_progress') AND ${NOT_OTHERS}
      ORDER BY due_date ASC`
   );
 }
 
 export async function getTask(db: SQLiteDatabase, id: string): Promise<Task | null> {
-  return db.getFirstAsync<Task>('SELECT * FROM tasks WHERE id = ?', id);
+  return db.getFirstAsync<Task>(`SELECT ${TASK_COLS} FROM tasks WHERE id = ?`, id);
 }
 
 export async function createTask(
@@ -133,6 +164,7 @@ export async function createTask(
     start_date?: string | null;
     lead_days?: number | null;
     category?: string | null;
+    assignee?: string | null;
   }
 ): Promise<Task> {
   const id = generateId();
@@ -142,8 +174,8 @@ export async function createTask(
     fields = { ...fields, due_date: null };
   }
   await db.runAsync(
-    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, category)
-     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, category, assignee)
+     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     fields.title,
     fields.description ?? null,
@@ -158,7 +190,8 @@ export async function createTask(
     fields.repeat_days ?? null,
     fields.start_date ?? null,
     fields.lead_days ?? null,
-    fields.category ?? null
+    fields.category ?? null,
+    fields.assignee?.trim() || null
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
   return {
@@ -182,13 +215,14 @@ export async function createTask(
     done_dates: null,
     created_by: null,
     category: fields.category ?? null,
+    assignee: fields.assignee?.trim() || null,
   };
 }
 
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'revised_estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id' | 'assignee' | 'waits_for'>>
 ): Promise<void> {
   if (fields.due_date) {
     // Personal projects don't take due dates (see dueDateAllowed).
@@ -197,6 +231,9 @@ export async function updateTask(
     const kind = (await db.getFirstAsync<{ kind: string }>('SELECT kind FROM projects WHERE id = ?', merged.project_id))?.kind;
     if (current && !dueDateAllowed(merged, kind)) fields = { ...fields, due_date: null };
   }
+  // Someone else's task is a reminder only: never categorised, estimated or planned.
+  const others = fields.assignee !== undefined ? !!fields.assignee?.trim() : isOthers((await getTask(db, id)) ?? {});
+  if (others) fields = { ...fields, category: null, estimate_hours: null, revised_estimate_hours: null, pinned_week: null };
   if (fields.project_id && fields.phase_id === undefined) {
     // A phase belongs to one project: moving the task drops the link.
     const current = await getTask(db, id);
@@ -430,6 +467,7 @@ export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<Ti
   if (!task) {
     throw new Error(`Task not found: ${taskId}`);
   }
+  if (isOthers(task)) throw new Error(`${task.assignee} does this task: no time is logged on it.`);
 
   await db.withTransactionAsync(async () => {
     const running = await getRunningSession(db);
@@ -735,7 +773,7 @@ export async function createIdea(
     now
   );
   await enqueueSync(db, 'ideas', id, 'upsert');
-  return { id, title, body, project_id: projectId, created_at: now, created_by: null, effort: null, priority: null };
+  return { id, title, body, project_id: projectId, created_at: now, created_by: null, effort: null, priority: null, done_at: null };
 }
 
 export async function listIdeas(db: SQLiteDatabase, search?: string): Promise<Idea[]> {
@@ -765,6 +803,12 @@ export async function setIdeaEffort(db: SQLiteDatabase, ideaId: string, effort: 
 
 export async function setIdeaPriority(db: SQLiteDatabase, ideaId: string, priority: number | null): Promise<void> {
   await db.runAsync('UPDATE ideas SET priority = ? WHERE id = ?', priority, ideaId);
+  await enqueueSync(db, 'ideas', ideaId, 'upsert');
+}
+
+/** Mark an idea as done (built) or reopen it. Done ideas stay, hidden by default. */
+export async function setIdeaDone(db: SQLiteDatabase, ideaId: string, done: boolean): Promise<void> {
+  await db.runAsync('UPDATE ideas SET done_at = ? WHERE id = ?', done ? new Date().toISOString() : null, ideaId);
   await enqueueSync(db, 'ideas', ideaId, 'upsert');
 }
 

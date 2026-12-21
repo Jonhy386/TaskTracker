@@ -1,1 +1,33 @@
-{"skill": "c088a724.720bc5e3", "harness": "1.1", "name": "Tasks Now & Next", "prompt": "Home Screen widget for my Tasks app: show the task I'm timing right now with its project and how long it has been running, and the next task or meeting.", "look": {"level": 2, "style": "Now / Next board", "idea": "What I'm on now, for how long, what's next", "hero": "Live elapsed time of the running task", "archetype": "number", "palette": "light sky, deep sky in dark", "type": "default"}, "hosts": ["tasktracker-pwa.joaomlopes1995.workers.dev"], "location": false, "settings": [], "connector": null, "updates": [{"kind": "poll", "origin": "inferred", "minutes": 15}, {"kind": "clock", "origin": "inferred", "every": "second"}]}
+{
+ "skill": "c088a724.17caf88b",
+ "harness": "1.1",
+ "name": "Tasks Now & Next",
+ "prompt": "Home Screen widget for my Tasks app: show the task I'm timing right now with its project and how long it has been running, and the next task or meeting. It has no links: the only control is the refresh button.",
+ "look": {
+  "level": 2,
+  "style": "Rounded timer card",
+  "idea": "What I'm on now, for how long, what's next",
+  "hero": "Live elapsed time of the running task",
+  "archetype": "number",
+  "palette": "soft sky ground, white card for now, deeper sky card for next; deep navy in dark",
+  "type": "rounded"
+ },
+ "hosts": [
+  "tasktracker-pwa.joaomlopes1995.workers.dev"
+ ],
+ "location": false,
+ "settings": [],
+ "connector": null,
+ "updates": [
+  {
+   "kind": "poll",
+   "origin": "inferred",
+   "minutes": 15
+  },
+  {
+   "kind": "clock",
+   "origin": "inferred",
+   "every": "second"
+  }
+ ]
+}

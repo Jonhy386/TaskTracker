@@ -1,5 +1,6 @@
 // Small task helpers shared by the desktop screens.
 import type { SQLiteDatabase } from 'expo-sqlite';
+import { shortDate } from './format';
 import { effectiveDue, isRepeatingTask, nextOpenOccurrence } from './meetings';
 import { getRunningSession, markOccurrenceDone, markTaskDone, stopTimer } from './queries';
 import type { Task } from './types';
@@ -34,7 +35,7 @@ export function dueGroup(due: string | null, today = toDateKey(new Date())): Due
   return due <= toDateKey(sunday) ? 'This week' : 'Later';
 }
 
-/** Short due label for compact rows: Today, Tomorrow, Wed, 23/12. */
+/** Short due label for compact rows: Today, Tomorrow, Wed, 23 Dec. */
 export function shortDue(due: string | null, today = toDateKey(new Date())): string {
   if (!due) return '';
   const d = fromDateKey(due);
@@ -44,5 +45,5 @@ export function shortDue(due: string | null, today = toDateKey(new Date())): str
   if (diff === 1) return 'Tomorrow';
   if (diff === -1) return 'Yesterday';
   if (diff > 1 && diff < 7) return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()];
-  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  return shortDate(due);
 }

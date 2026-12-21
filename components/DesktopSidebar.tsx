@@ -1,4 +1,5 @@
 import { usePathname, useRouter } from 'expo-router';
+import { countUnclassifiedTasks } from '../lib/categories';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
@@ -17,6 +18,9 @@ type Route =
   | '/plan-week'
   | '/friday-review'
   | '/project-plans'
+  | '/project-board'
+  | '/gantt'
+  | '/clients'
   | '/calendar'
   | '/reports'
   | '/needs-review'
@@ -30,16 +34,19 @@ type Route =
 const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
   { label: 'Today', icon: '🏠', route: '/', key: '1' },
   { label: 'Plan my week', icon: '🗓️', route: '/plan-week', key: '2' },
-  { label: 'Time Report', icon: '📊', route: '/reports', key: '3' },
+  { label: 'Time report', icon: '📊', route: '/reports', key: '3' },
   { label: 'Dashboard', icon: '📈', route: '/dashboard', key: '4' },
 ];
 const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
+  { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
+  { label: 'Gantt', icon: '📐', route: '/gantt' },
+  { label: 'Client view', icon: '🤝', route: '/clients' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Needs Review', icon: '📋', route: '/needs-review' },
+  { label: 'Needs review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },
@@ -56,6 +63,7 @@ export function DesktopSidebar() {
   const [running, setRunning] = useState<TimeSession | null>(null);
   const [runningLabel, setRunningLabel] = useState('');
   const [pendingCount, setPendingCount] = useState(0);
+  const [unclassified, setUnclassified] = useState(0);
   const [paused, setPaused] = useState<PausedTimer[]>([]);
   const [tick, setTick] = useState(0);
   const refresh = () => {
@@ -68,12 +76,14 @@ export function DesktopSidebar() {
   useEffect(() => {
     let alive = true;
     async function load() {
-      const [session, pending, pausedRows] = await Promise.all([
+      const [session, pending, pausedRows, untagged] = await Promise.all([
         getRunningSession(db),
         listPendingCaptures(db),
         listPausedSessions(db),
+        countUnclassifiedTasks(db),
       ]);
       if (!alive) return;
+      setUnclassified(untagged);
       setRunning(session);
       setPendingCount(pending.length);
       setPaused(pausedRows);
@@ -148,7 +158,13 @@ export function DesktopSidebar() {
         <NavItem
           key={item.route}
           {...item}
-          badge={item.route === '/needs-review' && pendingCount > 0 ? String(pendingCount) : undefined}
+          badge={
+            item.route === '/needs-review' && pendingCount > 0
+              ? String(pendingCount)
+              : item.route === '/classify' && unclassified > 0
+                ? String(unclassified)
+                : undefined
+          }
           active={isActive(item.route)}
           onPress={() => router.navigate(item.route)}
           styles={styles}

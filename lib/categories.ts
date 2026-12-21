@@ -149,7 +149,7 @@ export async function removeCategory(db: SQLiteDatabase, name: string): Promise<
 /** Tasks per category name (lower-cased), not counting cancelled ones. */
 export async function countTasksByCategory(db: SQLiteDatabase): Promise<Record<string, number>> {
   const rows = await db.getAllAsync<{ k: string; n: number }>(
-    "SELECT LOWER(TRIM(category)) AS k, COUNT(*) AS n FROM tasks WHERE category IS NOT NULL AND TRIM(category) != '' AND status != 'cancelled' GROUP BY k"
+    "SELECT LOWER(TRIM(category)) AS k, COUNT(*) AS n FROM tasks WHERE category IS NOT NULL AND TRIM(category) != '' AND status != 'cancelled' AND (assignee IS NULL OR TRIM(assignee) = '') GROUP BY k"
   );
   return Object.fromEntries(rows.map((r) => [r.k, r.n]));
 }
@@ -163,7 +163,7 @@ export async function listUnclassifiedTasks(db: SQLiteDatabase): Promise<Task[]>
     `SELECT * FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
        AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
-       AND ${WORK_ONLY}
+       AND ${WORK_ONLY} AND (assignee IS NULL OR TRIM(assignee) = '')
      ORDER BY status = 'done', updated_at DESC`
   );
   return rows;
@@ -174,7 +174,7 @@ export async function countUnclassifiedTasks(db: SQLiteDatabase): Promise<number
     `SELECT COUNT(*) AS n FROM tasks
      WHERE (category IS NULL OR TRIM(category) = '')
        AND task_type != 'meeting' AND link_kind IS NULL AND status != 'cancelled'
-       AND ${WORK_ONLY}`
+       AND ${WORK_ONLY} AND (assignee IS NULL OR TRIM(assignee) = '')`
   );
   return row?.n ?? 0;
 }
@@ -212,6 +212,7 @@ export async function listAccuracyTasks(db: SQLiteDatabase, since: string | null
      FROM tasks t
      WHERE t.status = 'done' AND t.estimate_hours > 0 AND t.total_time_seconds > 0
        AND t.task_type != 'meeting' AND (t.repeat_days IS NULL OR t.repeat_days = '')
+       AND (t.assignee IS NULL OR TRIM(t.assignee) = '')
        AND t.${WORK_ONLY}`
   );
   return rows

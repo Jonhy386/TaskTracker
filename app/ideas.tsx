@@ -8,12 +8,13 @@ import { SwipeableRow } from '../components/SwipeableRow';
 import { showAlert } from '../lib/alert';
 import { formatDateTimeDMY } from '../lib/format';
 import { hapticWarning } from '../lib/haptics';
-import { deleteIdea, listIdeas, listProjects, setIdeaEffort, setIdeaPriority, setIdeaProject } from '../lib/queries';
+import { deleteIdea, listIdeas, listProjects, setIdeaDone, setIdeaEffort, setIdeaPriority, setIdeaProject } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Idea, IdeaEffort, Project } from '../lib/types';
 
 const EFFORT_LABEL: Record<IdeaEffort, string> = { quick_win: '⚡ Quick win', long_view: '🔭 Long view' };
-type EffortFilter = 'all' | IdeaEffort;
+// 'done' shows only ideas already built; every other filter shows open ideas only.
+type EffortFilter = 'all' | IdeaEffort | 'done';
 
 /** Ranked ideas first (1, 2, 3…), then the rest, newest first. */
 function byPriority(a: Idea, b: Idea) {
@@ -55,8 +56,21 @@ export default function IdeasScreen() {
 
   const projectById = new Map(projects.map((p) => [p.id, p]));
   const shownIdeas = ideas
-    .filter((i) => effortFilter === 'all' || i.effort === effortFilter)
-    .sort(sortByPriority ? byPriority : (a, b) => b.created_at.localeCompare(a.created_at));
+    .filter((i) => (effortFilter === 'done' ? !!i.done_at : !i.done_at))
+    .filter((i) => effortFilter === 'all' || effortFilter === 'done' || i.effort === effortFilter)
+    .sort(
+      effortFilter === 'done'
+        ? (a, b) => (b.done_at ?? '').localeCompare(a.done_at ?? '')
+        : sortByPriority
+          ? byPriority
+          : (a, b) => b.created_at.localeCompare(a.created_at)
+    );
+  const doneCount = ideas.filter((i) => i.done_at).length;
+
+  async function handleToggleDone(idea: Idea) {
+    await setIdeaDone(db, idea.id, !idea.done_at);
+    reload();
+  }
 
   function handleSetEffort(idea: Idea) {
     const pick = (effort: IdeaEffort | null) => async () => {
@@ -152,27 +166,31 @@ export default function IdeasScreen() {
             clearButtonMode="while-editing"
           />
           <View style={styles.filterRow}>
-            {(['all', 'quick_win', 'long_view'] as EffortFilter[]).map((f) => (
+            {(['all', 'quick_win', 'long_view', 'done'] as EffortFilter[]).map((f) => (
               <Pressable
                 key={f}
                 style={[styles.filterChip, effortFilter === f && styles.filterChipOn]}
                 onPress={() => setEffortFilter(f)}
               >
                 <Text style={[styles.filterText, effortFilter === f && styles.filterTextOn]}>
-                  {f === 'all' ? 'All' : EFFORT_LABEL[f]}
+                  {f === 'all' ? 'All' : f === 'done' ? `✓ Done${doneCount ? ` (${doneCount})` : ''}` : EFFORT_LABEL[f]}
                 </Text>
               </Pressable>
             ))}
             <View style={{ flex: 1 }} />
-            <Pressable hitSlop={8} onPress={() => setSortByPriority((v) => !v)}>
-              <Text style={styles.sortText}>{sortByPriority ? 'By priority' : 'Newest first'} ⇅</Text>
-            </Pressable>
+            {effortFilter !== 'done' && (
+              <Pressable hitSlop={8} onPress={() => setSortByPriority((v) => !v)}>
+                <Text style={styles.sortText}>{sortByPriority ? 'By priority' : 'Newest first'} ⇅</Text>
+              </Pressable>
+            )}
           </View>
         </View>
       }
       ListEmptyComponent={
         <Text style={styles.emptyText}>
-          No ideas saved yet — record or type one from the mic button.
+          {effortFilter === 'done'
+            ? 'No ideas marked done yet.'
+            : 'No ideas saved yet — record or type one from the mic button.'}
         </Text>
       }
       renderItem={({ item }) => {
@@ -180,7 +198,14 @@ export default function IdeasScreen() {
         return (
           <View style={isDesktop ? styles.gridCell : undefined}>
           <SwipeableRow onDelete={() => handleDelete(item)}>
-            <View style={[styles.row, isDesktop && styles.rowDesktop, { borderLeftColor: project?.color ?? c.border }]}>
+            <View
+              style={[
+                styles.row,
+                isDesktop && styles.rowDesktop,
+                { borderLeftColor: project?.color ?? c.border },
+                item.done_at ? styles.rowDone : null,
+              ]}
+            >
               <View style={styles.titleRow}>
                 <Pressable onPress={() => handleSetPriority(item)} hitSlop={6}>
                   <Text style={item.priority != null ? styles.priorityBadge : styles.badgeEmpty}>
@@ -202,13 +227,21 @@ export default function IdeasScreen() {
                     {project ? project.name : '+ Link to project'}
                   </Text>
                 </Pressable>
-                <Pressable style={styles.promoteButton} onPress={() => handlePromote(item)}>
-                  <Text style={styles.promoteButtonText}>Promote to Task</Text>
-                </Pressable>
+                <View style={styles.actions}>
+                  <Pressable style={styles.doneButton} onPress={() => handleToggleDone(item)}>
+                    <Text style={styles.doneButtonText}>{item.done_at ? 'Reopen' : '✓ Done'}</Text>
+                  </Pressable>
+                  {!item.done_at && (
+                    <Pressable style={styles.promoteButton} onPress={() => handlePromote(item)}>
+                      <Text style={styles.promoteButtonText}>Promote to Task</Text>
+                    </Pressable>
+                  )}
+                </View>
               </View>
               <Text style={styles.date}>
                 {formatDateTimeDMY(item.created_at)}
                 {item.created_by === 'claude' ? ' · 🤖 Claude' : ''}
+                {item.done_at ? ` · ✓ Done ${formatDateTimeDMY(item.done_at)}` : ''}
               </Text>
             </View>
           </SwipeableRow>
@@ -263,6 +296,16 @@ function createStyles(c: ThemeColors) {
       marginTop: 10,
     },
     projectTag: { flexShrink: 1 },
+    rowDone: { opacity: 0.7 },
+    actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    doneButton: {
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 7,
+      paddingHorizontal: 10,
+      paddingVertical: 4,
+    },
+    doneButtonText: { fontSize: 11, fontWeight: '700', color: c.text },
     projectTagText: { fontSize: 11, color: c.textMuted },
     projectTagTextMuted: { fontSize: 12, color: c.link },
     promoteButton: {

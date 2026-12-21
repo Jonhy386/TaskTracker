@@ -9,14 +9,17 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/friday-review' | '/project-plans' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/settings';
+  route: '/friday-review' | '/project-plans' | '/project-board' | '/gantt' | '/clients' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/settings';
 }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
+  { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
+  { label: 'Gantt', icon: '📐', route: '/gantt' },
+  { label: 'Client view', icon: '🤝', route: '/clients' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Needs Review', icon: '📋', route: '/needs-review' },
+  { label: 'Needs review', icon: '📋', route: '/needs-review' },
   { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
   { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
   { label: 'Settings', icon: '⚙️', route: '/settings' },

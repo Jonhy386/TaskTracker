@@ -1,3 +1,4 @@
+import { WhoPicker } from '../../components/WhoPicker';
 import DateTimePicker from '../../components/DateTimePickerCompat';
 import { useRemoteRefresh } from '../../lib/remoteChanges';
 import { EMPTY_MEETING, MeetingFields, draftFromTask, meetingFieldsOrError, type MeetingDraft } from '../../components/MeetingFields';
@@ -17,19 +18,13 @@ import {
 } from 'react-native';
 import { ElapsedTime } from '../../components/ElapsedTime';
 import { showAlert } from '../../lib/alert';
-import {
-  formatDateDMY,
-  formatDateTimeDMY,
-  formatDuration,
-  formatDueDate,
-  formatHours,
-  formatTimeOnly,
-  parseHours,
-} from '../../lib/format';
+import { formatDateDMY, formatDateTimeDMY, formatDueDate, formatDuration, formatHours, formatTimeOnly, parseHours, shortDate } from '../../lib/format';
 import {
   deleteTask,
   getRunningSession,
   getTask,
+  isOthers,
+  waitsForIds,
   listProjects,
   listSessionsForTask,
   markOccurrenceDone, markTaskDone,
@@ -48,6 +43,7 @@ import { formatLead, formatMeetingTime, formatRepeat, isMeeting, isRepeatingTask
 import { getCachedWorkSettings } from '../../lib/workSettings';
 import { Checklist } from '../../components/Checklist';
 import { CategoryPicker, EstimateHint } from '../../components/CategoryPicker';
+import { currentEstimate, estimateFields } from '../../lib/estimate';
 import { TaskProjectPlan } from '../../components/TaskProjectPlan';
 import { effectiveCategory } from '../../lib/categories';
 import { dueDateAllowed } from '../../lib/meetings';
@@ -94,6 +90,7 @@ export function TaskDetail({
   const [projectId, setProjectId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [waitingOn, setWaitingOn] = useState('');
+  const [assignee, setAssignee] = useState('');
   const [waitingUntil, setWaitingUntil] = useState<Date | null>(null);
   const [showWaitPicker, setShowWaitPicker] = useState(false);
   const [minutesChoice, setMinutesChoice] = useState<'default' | 'yes' | 'no'>('default');
@@ -101,6 +98,8 @@ export function TaskDetail({
   // Meeting follow-ups (minutes / prep) of this meeting, or the meeting this task follows.
   const [followUps, setFollowUps] = useState<Task[]>([]);
   const [parentMeeting, setParentMeeting] = useState<Task | null>(null);
+  // Open tasks this one waits for (set in Project plans): it's locked until they're done.
+  const [waitsOn, setWaitsOn] = useState<Task[]>([]);
 
   const reload = useCallback(async () => {
     const [taskRow, projectRows, sessionRows, runningSession] = await Promise.all([
@@ -118,10 +117,12 @@ export function TaskDetail({
       setDescription(taskRow.description ?? '');
       setProjectId(taskRow.project_id);
       setDueDate(taskRow.due_date ? parseDateString(taskRow.due_date) : null);
-      setEstimate(taskRow.estimate_hours != null ? String(taskRow.estimate_hours) : '');
+      const est = currentEstimate(taskRow);
+      setEstimate(est != null ? String(est) : '');
       setCategory(taskRow.category ?? null);
       setMeeting(draftFromTask(taskRow));
       setWaitingOn(taskRow.waiting_on ?? '');
+      setAssignee(taskRow.assignee ?? '');
       setWaitingUntil(taskRow.waiting_until ? parseDateString(taskRow.waiting_until) : null);
       setMinutesChoice(taskRow.needs_minutes == null ? 'default' : taskRow.needs_minutes ? 'yes' : 'no');
       setPrepHours(taskRow.prep_hours ? String(taskRow.prep_hours) : '');
@@ -132,6 +133,15 @@ export function TaskDetail({
         )
       );
       setParentMeeting(taskRow.linked_meeting_id ? await getTask(db, taskRow.linked_meeting_id) : null);
+      const ids = waitsForIds(taskRow);
+      setWaitsOn(
+        ids.length
+          ? await db.getAllAsync<Task>(
+              `SELECT * FROM tasks WHERE id IN (${ids.map(() => '?').join(', ')}) AND status IN ('not_started', 'in_progress')`,
+              ...ids
+            )
+          : []
+      );
     }
   }, [db, id]);
 
@@ -221,10 +231,13 @@ export function TaskDetail({
       showAlert('Invalid preparation', 'Enter preparation hours as a number, e.g. 1 or 0.5');
       return;
     }
-    const waiting = !isMtg && waitingOn.trim() ? waitingOn.trim() : null;
+    // Someone else's task: a reminder only (no estimate, category or waiting-on of mine).
+    const who = !isMtg && assignee.trim() ? assignee.trim() : null;
+    const waiting = !isMtg && !who && waitingOn.trim() ? waitingOn.trim() : null;
+    if (who && isRunning && running) await stopTimer(db, running.id);
     await updateTask(db, task!.id, {
       ...meetingResult.fields,
-      estimate_hours: estimateHours,
+      ...(meeting.type === 'meeting' ? { estimate_hours: null, revised_estimate_hours: null } : estimateFields(task!, estimateHours)),
       // Personal tasks carry no category (moving a task to a personal project clears it).
       category: projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : isMtg ? task!.category ?? null : category,
       title: title.trim(),
@@ -235,6 +248,8 @@ export function TaskDetail({
       waiting_until: waiting && waitingUntil ? toDateString(waitingUntil) : null,
       needs_minutes: isMtg && minutesChoice !== 'default' ? (minutesChoice === 'yes' ? 1 : 0) : null,
       prep_hours: prep && prep > 0 ? prep : null,
+      assignee: who,
+      ...(who ? { pinned_week: null } : {}),
     });
     const saved = await getTask(db, task!.id);
     if (saved) await syncMeetingLinks(db, saved, projects.find((p) => p.id === saved.project_id));
@@ -303,7 +318,15 @@ export function TaskDetail({
 
           <MeetingFields value={meeting} onChange={setMeeting} />
 
-          {meeting.type === 'task' && (
+          {/* Set when adding from Project plans; here only to rename or take it back. */}
+          {meeting.type === 'task' && isOthers(task) && (
+            <>
+              <Text style={styles.label}>Who does it?</Text>
+              <WhoPicker value={assignee} onChange={setAssignee} />
+            </>
+          )}
+
+          {meeting.type === 'task' && !assignee.trim() && (
             <>
               {/* Categories are for work tasks only. */}
               {projects.find((p) => p.id === projectId)?.kind !== 'personal' && (
@@ -442,6 +465,36 @@ export function TaskDetail({
             </Pressable>
           )}
 
+          {isOthers(task) && (
+            <View style={styles.waitBox}>
+              <Text style={styles.meetingTitle}>👤 {task.assignee}</Text>
+              <Pressable
+                style={[styles.pinChip, { alignSelf: 'flex-start', marginTop: 8 }]}
+                onPress={async () => {
+                  hapticImpact();
+                  await updateTask(db, task.id, { assignee: null });
+                  refresh();
+                }}
+              >
+                <Text style={styles.pinText}>🙋 Mine now</Text>
+              </Pressable>
+            </View>
+          )}
+
+          {waitsOn.length > 0 && task.status !== 'done' && task.status !== 'cancelled' && (
+            <View style={styles.waitBox}>
+              <Text style={styles.meetingTitle}>🔒 Waits for</Text>
+              {waitsOn.map((w) => (
+                <Pressable key={w.id} onPress={() => router.push(`/task/${w.id}`)}>
+                  <Text style={styles.metaText}>
+                    ⛓ {w.title}
+                    {w.assignee?.trim() ? ` · 👤 ${w.assignee.trim()}` : ''}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+
           {!!task.waiting_on && task.status !== 'done' && task.status !== 'cancelled' && (() => {
             const today = toDateKey(new Date());
             const late = !!task.waiting_until && task.waiting_until < today;
@@ -509,7 +562,7 @@ export function TaskDetail({
                   <Text style={[styles.metaText, { color: c.link }]}>
                     {f.status === 'done' ? '✓ ' : '→ '}
                     {f.title}
-                    {f.due_date && !f.repeat_days ? ` · due ${formatDateDMY(f.due_date).slice(0, 5)}` : ''} ›
+                    {f.due_date && !f.repeat_days ? ` · due ${shortDate(f.due_date)}` : ''} ›
                   </Text>
                 </Pressable>
               ))}
@@ -531,13 +584,15 @@ export function TaskDetail({
               {task.start_date && <Text style={styles.metaText}>Not before {formatDateDMY(task.start_date)}</Text>}
             </>
           )}
-          {task.estimate_hours != null && (
+          {currentEstimate(task) != null && (
             <Text style={styles.metaText}>
-              Estimate {formatHours(task.estimate_hours)} · logged {formatDuration(task.total_time_seconds)}
+              Estimate {formatHours(currentEstimate(task)!)}
+              {task.revised_estimate_hours != null && task.estimate_hours != null ? ` (was ${formatHours(task.estimate_hours)})` : ''} · logged{' '}
+              {formatDuration(task.total_time_seconds)}
             </Text>
           )}
           <Text style={styles.metaText}>Status: {task.status.replace('_', ' ')}</Text>
-          {!isMeeting(task) && !task.link_kind && project?.kind !== 'personal' && (
+          {!isMeeting(task) && !task.link_kind && project?.kind !== 'personal' && !isOthers(task) && (
             <View style={{ marginTop: 10 }}>
               <Pressable onPress={() => setClassifying((v) => !v)} hitSlop={6}>
                 <Text style={styles.metaText}>
@@ -564,7 +619,7 @@ export function TaskDetail({
           )}
           <TaskProjectPlan task={task} project={project} onChanged={refresh} />
 
-          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && !isRepeatingTask(task) && (() => {
+          {task.status !== 'done' && task.status !== 'cancelled' && project?.kind === 'work' && !isMeeting(task) && !isRepeatingTask(task) && !isOthers(task) && (() => {
             const thisWeek = toDateKey(startOfWeek(new Date()));
             const nextWeek = toDateKey(startOfWeek(new Date(Date.now() + 7 * 86400000)));
             const pinTo = async (week: string | null) => {
@@ -589,6 +644,8 @@ export function TaskDetail({
 
           {!isMeeting(task) && <Checklist task={task} onChange={refresh} />}
 
+          {/* Someone else's task: no timer. */}
+          {!isOthers(task) && (
           <View style={styles.timerBox}>
             {isRunning && running ? (
               <ElapsedTime startTime={running.start_time} style={styles.timerText} />
@@ -617,6 +674,7 @@ export function TaskDetail({
               </Pressable>
             </View>
           </View>
+          )}
 
           {task.status !== 'done' && task.status !== 'cancelled' && isRepeatingTask(task) ? (
             <>
@@ -629,7 +687,7 @@ export function TaskDetail({
                     refresh();
                   }}
                 >
-                  <Text style={styles.doneButtonText}>Done for {formatDateDMY(nextDue).slice(0, 5)}</Text>
+                  <Text style={styles.doneButtonText}>Done for {shortDate(nextDue)}</Text>
                 </Pressable>
               )}
               <Pressable onPress={handleMarkDone} style={{ alignSelf: 'center', marginTop: 10 }}>
@@ -642,8 +700,8 @@ export function TaskDetail({
             </Pressable>
           ) : null}
 
-          <Text style={styles.sectionTitle}>Time Sessions</Text>
-          {sessions.length === 0 ? (
+          {(!isOthers(task) || sessions.length > 0) && <Text style={styles.sectionTitle}>Time sessions</Text>}
+          {isOthers(task) && sessions.length === 0 ? null : sessions.length === 0 ? (
             <Text style={styles.emptyText}>No sessions logged yet.</Text>
           ) : (
             sessions.map((s) => (

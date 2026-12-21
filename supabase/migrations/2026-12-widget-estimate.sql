@@ -1,0 +1,128 @@
+-- Widget (Dec 2026): the next task now carries its estimate, so the widget can show
+-- "Next · est.". Same as 2026-12-widget-now.sql plus estimate_minutes (task estimate)
+-- and left_minutes (estimate minus time already logged, never below 0) on tasks.
+-- Single-user app, so the user id is fixed here.
+create or replace function widget_now()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  uid constant uuid := '7df04e4b-f740-42d7-ae46-5948df4e42cd';
+  tz constant text := 'Europe/Lisbon';
+  local_now timestamp := now() at time zone tz;
+  today date := local_now::date;
+  hhmm text := to_char(local_now, 'HH24:MI');
+  monday date := today - (extract(isodow from today)::int - 1);
+  running jsonb;
+  running_task text;
+  soon jsonb;
+  later jsonb;
+  planned jsonb;
+  due jsonb;
+  today_list jsonb;
+begin
+  select jsonb_build_object(
+           'id', s.task_id,
+           'task', t.title,
+           'project', p.name,
+           'color', p.color,
+           'started_at', s.start_time,
+           'estimate_minutes', round(t.estimate_hours * 60)),
+         s.task_id
+    into running, running_task
+    from time_sessions s
+    join projects p on p.id = s.project_id
+    left join tasks t on t.id = s.task_id
+   where s.user_id = uid and s.end_time is null
+   order by s.start_time desc
+   limit 1;
+
+  -- Meetings still to start today, in time order.
+  with m as (
+    select t.id, t.title, p.name as project, p.color, t.start_time, t.end_time
+      from tasks t join projects p on p.id = t.project_id
+     where t.user_id = uid
+       and t.task_type = 'meeting'
+       and t.status not in ('done', 'cancelled')
+       and t.start_time > hhmm
+       and (
+         t.due_date = today
+         or (t.repeat_days is not null
+             and extract(isodow from today)::text = any (string_to_array(t.repeat_days, ','))
+             and (t.start_date is null or t.start_date <= today)
+             and coalesce(t.done_dates, '') not like '%' || today::text || '%')
+       )
+  )
+  select
+    (select jsonb_build_object('kind', 'meeting', 'id', id, 'title', title, 'project', project, 'color', color, 'at', start_time, 'until', end_time)
+       from m where start_time <= to_char(local_now + interval '60 minutes', 'HH24:MI') order by start_time limit 1),
+    (select jsonb_build_object('kind', 'meeting', 'id', id, 'title', title, 'project', project, 'color', color, 'at', start_time, 'until', end_time)
+       from m order by start_time limit 1)
+    into soon, later;
+
+  -- First open task in today's saved plan (Plan my week).
+  select jsonb_build_object('kind', 'task', 'id', t.id, 'title', t.title, 'project', p.name, 'color', p.color, 'at', null, 'estimate_minutes', round(t.estimate_hours * 60), 'left_minutes', greatest(0, round(t.estimate_hours * 60 - coalesce(t.total_time_seconds, 0) / 60.0)))
+    into planned
+    from week_plans w,
+         jsonb_array_elements(w.days) with ordinality d(day, dn),
+         jsonb_array_elements(d.day -> 'items') with ordinality i(item, n)
+    join tasks t on t.id = i.item ->> 'task_id'
+    join projects p on p.id = t.project_id
+   where w.user_id = uid and w.week_start = monday
+     and d.day ->> 'date' = today::text
+     and coalesce((i.item ->> 'meeting')::boolean, false) = false
+     and t.task_type <> 'meeting'
+     and t.status not in ('done', 'cancelled')
+     and t.id is distinct from running_task
+     and (i.item ->> 'occurrence' is null
+          or coalesce(t.done_dates, '') not like '%' || (i.item ->> 'occurrence') || '%')
+   order by n
+   limit 1;
+
+  -- Fallback: the open task due soonest.
+  select jsonb_build_object('kind', 'task', 'id', t.id, 'title', t.title, 'project', p.name, 'color', p.color, 'at', null, 'estimate_minutes', round(t.estimate_hours * 60), 'left_minutes', greatest(0, round(t.estimate_hours * 60 - coalesce(t.total_time_seconds, 0) / 60.0)), 'due', t.due_date)
+    into due
+    from tasks t join projects p on p.id = t.project_id
+   where t.user_id = uid and t.task_type <> 'meeting'
+     and t.status not in ('done', 'cancelled')
+     and t.repeat_days is null
+     and t.id is distinct from running_task
+   order by t.due_date nulls last, t.created_at
+   limit 1;
+
+  -- Today's saved plan, in order (meetings sorted by time), for the larger widget sizes.
+  select coalesce(jsonb_agg(x order by x ->> 'sort'), '[]'::jsonb)
+    into today_list
+    from (
+      select jsonb_build_object(
+               'id', t.id, 'title', t.title, 'project', p.name, 'color', p.color,
+               'at', case when t.task_type = 'meeting' then t.start_time end,
+               'done', t.status = 'done'
+                       or (i.item ->> 'occurrence' is not null and coalesce(t.done_dates, '') like '%' || (i.item ->> 'occurrence') || '%')
+                       or (t.task_type = 'meeting' and t.repeat_days is not null and coalesce(t.done_dates, '') like '%' || today::text || '%'),
+               'sort', case when t.task_type = 'meeting' then '0' || t.start_time else '1' || lpad(n::text, 3, '0') end) as x
+        from week_plans w,
+             jsonb_array_elements(w.days) d(day),
+             jsonb_array_elements(d.day -> 'items') with ordinality i(item, n)
+        join tasks t on t.id = i.item ->> 'task_id'
+        join projects p on p.id = t.project_id
+       where w.user_id = uid and w.week_start = monday
+         and d.day ->> 'date' = today::text
+         and t.status <> 'cancelled'
+       limit 12
+    ) q;
+
+  return jsonb_build_object(
+    'now', now(),
+    'today', today_list,
+    'running', running,
+    'next', coalesce(soon, planned, later, due)
+  );
+end;
+$$;
+
+revoke all on function widget_now() from public;
+grant execute on function widget_now() to anon, authenticated;

@@ -1,6 +1,8 @@
 import DateTimePicker from '../components/DateTimePickerCompat';
 import { CategoryPicker, EstimateHint } from '../components/CategoryPicker';
+import { WhoPicker } from '../components/WhoPicker';
 import { EMPTY_MEETING, MeetingFields, meetingFieldsOrError, type MeetingDraft } from '../components/MeetingFields';
+import { PhasePicker, phasePath } from '../components/PhasePicker';
 import { Picker } from '@react-native-picker/picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
@@ -18,7 +20,9 @@ import {
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, parseHours } from '../lib/format';
 import { dueDateAllowed } from '../lib/meetings';
-import { createTask, deleteIdea, listProjects, updateProject } from '../lib/queries';
+import { isManaged, loadPhases, type ProjectPhase } from '../lib/projectPlan';
+import { useSession } from '../lib/useSession';
+import { createTask, deleteIdea, listProjects, updateProject, updateTask } from '../lib/queries';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project } from '../lib/types';
 
@@ -27,13 +31,15 @@ export default function NewTaskScreen() {
   const router = useRouter();
   const c = useThemeColors();
   const styles = useMemo(() => createStyles(c), [c]);
-  const { prefillTitle, prefillDescription, prefillProjectId, ideaId, nextAction } = useLocalSearchParams<{
+  const { prefillTitle, prefillDescription, prefillProjectId, ideaId, nextAction, phaseId } = useLocalSearchParams<{
     prefillTitle?: string;
     prefillDescription?: string;
     prefillProjectId?: string;
     ideaId?: string;
     /** '1': the new task becomes its project's next action (Project plans / Friday review). */
     nextAction?: string;
+    /** Link the new task to this phase (Project plans), if it stays in the phase's project. */
+    phaseId?: string;
   }>();
   const [projects, setProjects] = useState<Project[]>([]);
   const [title, setTitle] = useState(prefillTitle ? decodeURIComponent(prefillTitle) : '');
@@ -44,9 +50,21 @@ export default function NewTaskScreen() {
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [estimate, setEstimate] = useState('');
   const [category, setCategory] = useState<string | null>(null);
+  // Someone else does it: a reminder only (no estimate or category).
+  const [assignee, setAssignee] = useState('');
   const [meeting, setMeeting] = useState<MeetingDraft>(EMPTY_MEETING);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [saving, setSaving] = useState(false);
+  // Managed projects: the phase the new task goes into (two-tap phase › site picker).
+  const { session } = useSession();
+  const [allPhases, setAllPhases] = useState<ProjectPhase[]>([]);
+  const [phase, setPhase] = useState<string | null>(phaseId ?? null);
+  const [pickingPhase, setPickingPhase] = useState(false);
+  const project = projects.find((p) => p.id === projectId);
+  const projectPhases = allPhases.filter((p) => p.project_id === projectId);
+  useEffect(() => {
+    if (session?.user.id) loadPhases(session.user.id).then(setAllPhases);
+  }, [session?.user.id]);
 
   useEffect(() => {
     listProjects(db, false).then((rows) => {
@@ -78,10 +96,12 @@ export default function NewTaskScreen() {
     }
     setSaving(true);
     try {
+      const who = meeting.type === 'meeting' ? null : assignee.trim() || null;
       const created = await createTask(db, {
         ...meetingResult.fields,
-        estimate_hours: estimateHours,
-        category: meeting.type === 'meeting' || projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : category,
+        estimate_hours: who ? null : estimateHours,
+        category: who || meeting.type === 'meeting' || projects.find((p) => p.id === projectId)?.kind === 'personal' ? null : category,
+        assignee: who,
         title: title.trim(),
         description: description.trim() || null,
         project_id: projectId,
@@ -90,8 +110,11 @@ export default function NewTaskScreen() {
       if (ideaId) {
         await deleteIdea(db, ideaId);
       }
-      if (nextAction === '1' && meeting.type !== 'meeting') {
+      if (nextAction === '1' && meeting.type !== 'meeting' && !who) {
         await updateProject(db, created.project_id, { next_action_task_id: created.id });
+      }
+      if (phase && meeting.type !== 'meeting' && projectPhases.some((p) => p.id === phase)) {
+        await updateTask(db, created.id, { phase_id: phase });
       }
       router.back();
     } finally {
@@ -145,9 +168,40 @@ export default function NewTaskScreen() {
         </View>
       )}
 
+      {isManaged(project) && meeting.type !== 'meeting' && projectPhases.length > 0 && (
+        <>
+          <Text style={styles.label}>Phase</Text>
+          <Pressable onPress={() => setPickingPhase((v) => !v)} hitSlop={6}>
+            <Text style={{ fontSize: 15, color: phase ? c.text : c.link, paddingVertical: 6 }}>
+              {phase ? phasePath(projectPhases, phase) : 'Choose phase'}
+              {phase ? <Text style={{ color: c.link }}>{pickingPhase ? '  Close' : '  Change'}</Text> : null}
+            </Text>
+          </Pressable>
+          {pickingPhase && (
+            <PhasePicker
+              phases={projectPhases}
+              value={phase}
+              allowNone
+              onPick={(id) => {
+                setPhase(id);
+                setPickingPhase(false);
+              }}
+            />
+          )}
+        </>
+      )}
+
       <MeetingFields value={meeting} onChange={setMeeting} />
 
-      {meeting.type === 'task' && (
+      {/* Only when adding a task into a phase from Project plans. */}
+      {meeting.type === 'task' && !!phaseId && (
+        <>
+          <Text style={styles.label}>Who does it?</Text>
+          <WhoPicker value={assignee} onChange={setAssignee} />
+        </>
+      )}
+
+      {meeting.type === 'task' && !assignee.trim() && (
         <>
           {/* Categories are for work tasks only. */}
           {projects.find((p) => p.id === projectId)?.kind !== 'personal' && (

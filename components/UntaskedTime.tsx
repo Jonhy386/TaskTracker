@@ -1,15 +1,20 @@
 // Time logged on a work project without a task (a whole-project timer), shown
 // on Today so it can be assigned. Took over from the retired Log time screen.
 // Tap an entry to assign it to a task (or edit/split it).
+// Only days not yet registered in the company system: once a day is marked
+// registered, its leftover untasked time drops off.
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatDateTimeDMY, formatDuration, formatTimeOnly } from '../lib/format';
 import { listProjects, listUncategorizedSessions } from '../lib/queries';
+import { loadRegisteredDays } from '../lib/registeredDays';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, TimeSession } from '../lib/types';
+import { useSession } from '../lib/useSession';
+import { toDateKey } from '../lib/workCalendar';
 
 const FIRST = 5;
 
@@ -21,14 +26,24 @@ export function UntaskedTime({ style }: { style?: object }) {
   const [sessions, setSessions] = useState<TimeSession[]>([]);
   const [projects, setProjects] = useState<Map<string, Project>>(new Map());
   const [showAll, setShowAll] = useState(false);
+  const { session } = useSession();
+  const userId = session?.user.id;
 
   const reload = useCallback(async () => {
-    const [rows, projectRows] = await Promise.all([listUncategorizedSessions(db), listProjects(db)]);
+    const [rows, projectRows, registered] = await Promise.all([
+      listUncategorizedSessions(db),
+      listProjects(db),
+      loadRegisteredDays(userId),
+    ]);
     const byId = new Map(projectRows.map((p) => [p.id, p]));
-    // Work only: personal time doesn't need a task.
-    setSessions(rows.filter((s) => byId.get(s.project_id)?.kind !== 'personal'));
+    // Work only: personal time doesn't need a task. Registered days are done.
+    setSessions(
+      rows.filter(
+        (s) => byId.get(s.project_id)?.kind !== 'personal' && !registered.has(toDateKey(new Date(s.start_time)))
+      )
+    );
     setProjects(byId);
-  }, [db]);
+  }, [db, userId]);
 
   useRemoteRefresh(reload);
   useFocusEffect(

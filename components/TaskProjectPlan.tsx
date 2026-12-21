@@ -5,6 +5,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { isMeeting } from '../lib/meetings';
+import { PhasePicker, phasePath } from './PhasePicker';
 import { isManaged, loadPhases, type ProjectPhase } from '../lib/projectPlan';
 import { updateProject, updateTask } from '../lib/queries';
 import { useThemeColors } from '../lib/theme';
@@ -31,14 +32,6 @@ export function TaskProjectPlan({ task, project, onChanged }: { task: Task; proj
   const isNext = project.next_action_task_id === task.id;
   const open = task.status === 'not_started' || task.status === 'in_progress';
   const text = { fontSize: 14, color: c.textSecondary, marginTop: 4 } as const;
-  const chip = (on: boolean) => ({
-    borderWidth: 1,
-    borderColor: on ? c.accent : c.border,
-    backgroundColor: on ? c.accent : 'transparent',
-    borderRadius: 14,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  });
 
   async function setPhase(id: string | null) {
     await updateTask(db, task.id, { phase_id: id });
@@ -50,25 +43,14 @@ export function TaskProjectPlan({ task, project, onChanged }: { task: Task; proj
     <View style={{ marginTop: 10 }}>
       <Pressable onPress={() => setPicking((v) => !v)} hitSlop={6}>
         <Text style={text}>
-          {phase ? `Phase: ${phase.name}` : 'No phase'}
+          {phase ? `Phase: ${phasePath(phases, phase.id)}` : 'No phase'}
           <Text style={{ color: c.link }}>{picking ? '  Close' : phase ? '  Change' : '  Set phase'}</Text>
         </Text>
       </Pressable>
       {picking && (
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-          <Pressable style={chip(!phase)} onPress={() => setPhase(null)}>
-            <Text style={{ fontSize: 13, color: !phase ? '#fff' : c.text }}>None</Text>
-          </Pressable>
-          {phases
-            .filter((p) => !p.done || p.id === task.phase_id)
-            .map((p) => (
-              <Pressable key={p.id} style={chip(p.id === task.phase_id)} onPress={() => setPhase(p.id)}>
-                <Text style={{ fontSize: 13, color: p.id === task.phase_id ? '#fff' : c.text }}>
-                  {p.name} · {p.target_date.slice(8, 10)}/{p.target_date.slice(5, 7)}
-                </Text>
-              </Pressable>
-            ))}
-          <Pressable style={chip(false)} onPress={() => router.push('/project-plans')}>
+        <View style={{ marginTop: 8 }}>
+          <PhasePicker phases={phases} value={task.phase_id} onPick={setPhase} allowNone />
+          <Pressable hitSlop={6} onPress={() => router.push('/project-plans')} style={{ marginTop: 8 }}>
             <Text style={{ fontSize: 13, color: c.link }}>Edit phases…</Text>
           </Pressable>
         </View>

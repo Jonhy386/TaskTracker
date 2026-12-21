@@ -173,6 +173,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         updated_at: row.updated_at,
         total_time_seconds: row.total_time_seconds,
         estimate_hours: row.estimate_hours ?? null,
+        revised_estimate_hours: row.revised_estimate_hours ?? null,
         pinned_week: row.pinned_week ?? null,
         task_type: row.task_type ?? 'task',
         start_time: row.start_time ?? null,
@@ -191,6 +192,8 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         link_kind: row.link_kind ?? null,
         category: row.category ?? null,
         phase_id: row.phase_id ?? null,
+        assignee: row.assignee?.trim() || null,
+        waits_for: row.waits_for?.trim() || null,
       };
     case 'ideas':
       return {
@@ -202,6 +205,7 @@ function toCloudRow(table: SyncTable, row: Record<string, any>, userId: string):
         created_at: row.created_at,
         effort: row.effort ?? null,
         priority: row.priority ?? null,
+        done_at: row.done_at ?? null,
       };
     case 'time_sessions':
       return {
@@ -240,8 +244,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
       await db.runAsync(
         `INSERT OR REPLACE INTO tasks
           (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, created_by, estimate_hours, pinned_week, task_type, start_time, end_time, repeat_days, start_date, lead_days, done_dates,
-           checklist, waiting_on, waiting_until, needs_minutes, prep_hours, linked_meeting_id, link_kind, category, moved_dates, phase_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           checklist, waiting_on, waiting_until, needs_minutes, prep_hours, linked_meeting_id, link_kind, category, moved_dates, phase_id, revised_estimate_hours, assignee, waits_for)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         row.id,
         row.title,
         row.description,
@@ -270,12 +274,15 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.link_kind ?? null,
         row.category ?? null,
         row.moved_dates ?? null,
-        row.phase_id ?? null
+        row.phase_id ?? null,
+        row.revised_estimate_hours == null ? null : Number(row.revised_estimate_hours),
+        row.assignee ?? null,
+        row.waits_for ?? null
       );
       return;
     case 'ideas':
       await db.runAsync(
-        'INSERT OR REPLACE INTO ideas (id, title, body, project_id, created_at, created_by, effort, priority) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO ideas (id, title, body, project_id, created_at, created_by, effort, priority, done_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         row.id,
         row.title,
         row.body,
@@ -283,7 +290,8 @@ async function upsertLocalRow(db: SQLiteDatabase, table: SyncTable, row: Record<
         row.created_at,
         row.created_by ?? null,
         row.effort ?? null,
-        row.priority == null ? null : Number(row.priority)
+        row.priority == null ? null : Number(row.priority),
+        row.done_at ?? null
       );
       return;
     case 'time_sessions':

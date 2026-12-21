@@ -326,7 +326,8 @@ export interface StaleTask {
  * Stale = an open task in a work project, created more than `days` ago, not
  * changed and with no time logged since then, and with no due date or a due
  * date already passed. Left out: meetings, repeating tasks, tasks pinned to
- * this week or later, waiting on someone with a future date, and tasks in a
+ * this week or later, waiting on someone with a future date, locked tasks
+ * (waiting for another open task), and tasks in a
  * saved plan of this week or later. Oldest-touched first.
  */
 export function findStaleTasks(args: {
@@ -354,6 +355,7 @@ export function findStaleTasks(args: {
     if (t.due_date && t.due_date >= today) continue;
     if (t.pinned_week && t.pinned_week >= thisWeek) continue;
     if (t.waiting_on && t.waiting_until && t.waiting_until >= today) continue;
+    if (t.blocked) continue; // waits for another open task (Project plans): not stale, just locked
     if (args.plannedIds.has(t.id)) continue;
     out.push({ task: t, lastTouched, daysUntouched: Math.floor((now.getTime() - new Date(lastTouched).getTime()) / 86_400_000) });
   }

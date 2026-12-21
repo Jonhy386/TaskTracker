@@ -1,7 +1,7 @@
 import { useFocusEffect, useRouter } from "expo-router";
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { formatMeetingTime, formatRepeat, isRepeatingTask, nextOpenOccurrence } from "../lib/meetings";
-import { formatDateDMY } from "../lib/format";
+import { formatDateDMY, shortDate } from "../lib/format";
 import { getCachedWorkSettings } from "../lib/workSettings";
 import { fromDateKey, isWorkDay, toDateKey } from "../lib/workCalendar";
 
@@ -30,6 +30,7 @@ import {
   listTasks,
   markOccurrenceDone,
   markTaskDone,
+  startTimer,
   stopTimer,
 } from "../lib/queries";
 import { useThemeColors, type ThemeColors } from "../lib/theme";
@@ -39,6 +40,7 @@ import { TaskDetail } from "./task/[id]";
 import { TasksDesktop } from "../components/desktop/TasksDesktop";
 import { completeTask } from "../lib/taskActions";
 import { checklistProgress } from "../lib/checklist";
+import { currentEstimate } from "../lib/estimate";
 
 type StatusFilter = TaskStatus | "waiting" | null;
 
@@ -294,7 +296,7 @@ function TasksMobile() {
                   ]}
                 />
                 <View style={styles.taskInfo}>
-                  <Text style={styles.taskTitle}>{item.title}</Text>
+                  <Text style={styles.taskTitle}>{item.blocked && item.status !== "done" && item.status !== "cancelled" ? "🔒 " : ""}{item.title}</Text>
                   <Text style={styles.taskMeta}>
                     {project?.name ?? "Unknown project"}
                     {item.task_type === "meeting"
@@ -302,14 +304,14 @@ function TasksMobile() {
                       : isRepeatingTask(item)
                         ? ` · 🔁 ${formatRepeat(item)}${(() => { const n = nextOpenOccurrence(item, skipNonWork); return n ? ` · next ${formatDueDate(n)}` : ""; })()}`
                         : item.due_date
-                          ? ` · ${formatDueDate(item.due_date)}${item.start_date ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}` : ""}`
+                          ? ` · ${formatDueDate(item.due_date)}${item.start_date ? ` · from ${shortDate(item.start_date)}` : ""}`
                           : item.start_date
-                            ? ` · from ${formatDateDMY(item.start_date).slice(0, 5)}`
+                            ? ` · from ${shortDate(item.start_date)}`
                             : ""}
                     {item.task_type === "meeting"
                       ? ""
-                      : item.estimate_hours != null
-                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(item.estimate_hours)}`
+                      : currentEstimate(item) != null
+                      ? ` · ${item.total_time_seconds > 0 ? `${formatDuration(item.total_time_seconds)} / ` : "est. "}${formatHours(currentEstimate(item)!)}`
                       : item.total_time_seconds > 0
                         ? ` · ${formatDuration(item.total_time_seconds)}`
                         : ""}
@@ -337,7 +339,22 @@ function TasksMobile() {
                     />
                   </View>
                 ) : (
-                  <StatusBadge status={item.status} />
+                  <>
+                    <StatusBadge status={item.status} />
+                    {canComplete && item.task_type !== "meeting" && (
+                      <Pressable
+                        hitSlop={8}
+                        style={styles.playButton}
+                        onPress={async () => {
+                          hapticImpact();
+                          await startTimer(db, item.id);
+                          reload();
+                        }}
+                      >
+                        <Text style={styles.playText}>▶</Text>
+                      </Pressable>
+                    )}
+                  </>
                 )}
               </Pressable>
             </SwipeableRow>
@@ -527,6 +544,16 @@ function createStyles(c: ThemeColors) {
     taskTitle: { fontSize: 16, fontWeight: "600", color: c.text },
     taskMeta: { fontSize: 13, color: c.textSecondary, marginTop: 2 },
     runningBadge: { flexDirection: "row", alignItems: "center", gap: 4 },
+    playButton: {
+      width: 34,
+      height: 34,
+      borderRadius: 17,
+      backgroundColor: c.surfaceAlt,
+      alignItems: "center",
+      justifyContent: "center",
+      marginLeft: 8,
+    },
+    playText: { color: c.link, fontSize: 14 },
     runningDot: { color: "#E11D48", fontSize: 10 },
     runningText: { fontSize: 13, fontWeight: "600", color: "#E11D48" },
     statusBadge: {

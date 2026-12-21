@@ -9,6 +9,7 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 import type { Project, Task, TimeSession } from '../../lib/types';
 import { toDateKey } from '../../lib/workCalendar';
 import { ElapsedTime } from '../ElapsedTime';
+import { currentEstimate } from '../../lib/estimate';
 
 export function TaskRow({
   task,
@@ -69,6 +70,7 @@ export function TaskRow({
       )}
       <View style={[s.dot, { backgroundColor: project?.color ?? '#999' }]} />
       <Text style={[s.title, finished && s.titleDone]} numberOfLines={1}>
+        {task.blocked && !finished ? '🔒 ' : ''}
         {isRepeatingTask(task) ? '🔁 ' : ''}
         {task.title}
         {task.created_by === 'claude' ? '  🤖' : ''}
@@ -84,8 +86,8 @@ export function TaskRow({
       {!compact && <Text style={[s.meta, s.timeCol]} numberOfLines={1}>
         {meeting
           ? ''
-          : task.estimate_hours != null
-            ? `${task.total_time_seconds > 0 ? formatDuration(task.total_time_seconds) : '0m'} / ${formatHours(task.estimate_hours)}`
+          : currentEstimate(task) != null
+            ? `${task.total_time_seconds > 0 ? formatDuration(task.total_time_seconds) : '0m'} / ${formatHours(currentEstimate(task)!)}`
             : task.total_time_seconds > 0
               ? formatDuration(task.total_time_seconds)
               : ''}

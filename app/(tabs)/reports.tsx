@@ -4,7 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { formatDateDMY, formatDuration, formatTimeOnly } from '../../lib/format';
+import { formatDateDMY, formatDuration, formatTimeOnly, shortDate } from '../../lib/format';
 import { showAlert } from '../../lib/alert';
 import { computeGaps, type Gap } from '../../lib/gaps';
 import { buildDayTimeline, type TimelineItem } from '../../lib/dayTimeline';
@@ -341,7 +341,7 @@ export default function ReportsScreen() {
         >
           <Text style={styles.pendingText}>
             {pending.length} day{pending.length > 1 ? 's' : ''} to register in the company system ·{' '}
-            {pending.slice(0, 5).map((d) => formatDateDMY(d).slice(0, 5)).join(', ')}
+            {pending.slice(0, 5).map((d) => shortDate(d)).join(', ')}
             {pending.length > 5 ? '…' : ''}
           </Text>
           <Text style={styles.pendingAction}>Open {'>'}</Text>
