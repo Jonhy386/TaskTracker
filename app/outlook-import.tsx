@@ -202,7 +202,7 @@ export default function OutlookImportScreen() {
         {!data && !error ? <ActivityIndicator style={{ marginTop: 40 }} /> : null}
         {error ? (
           <Pressable onPress={load}>
-            <Text style={styles.error}>⚠ {error} · tap to retry</Text>
+            <Text style={styles.error}>⚠️ {error} · tap to retry</Text>
           </Pressable>
         ) : null}
         {done ? <Text style={styles.done}>{done}</Text> : null}
