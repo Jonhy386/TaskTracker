@@ -1471,7 +1471,7 @@ export function registerTools(server, { rest, userId }) {
         project_id: p.id,
         name: name.trim(),
         target_date,
-        start_date: start_date ?? null,
+        start_date: start_date ? (mondayOf(start_date) > target_date ? mondayOf(target_date) : mondayOf(start_date)) : null,
         parent_id: parent_id ?? null,
         done: false,
         sort: Date.now() % 1_000_000_000,
@@ -1523,7 +1523,11 @@ export function registerTools(server, { rest, userId }) {
       const patch = {};
       if (name !== undefined) patch.name = name.trim();
       if (target_date !== undefined) patch.target_date = target_date;
-      if (start_date !== undefined) patch.start_date = start_date;
+      // start snaps to Monday and is never after the end (a nearer end pulls it back)
+      const endKey = target_date ?? ph.target_date;
+      if (start_date !== undefined) patch.start_date = start_date === null ? null : mondayOf(start_date);
+      const startKey = patch.start_date !== undefined ? patch.start_date : ph.start_date;
+      if (startKey && startKey > endKey) patch.start_date = mondayOf(endKey);
       if (done !== undefined) patch.done = done;
       if (weight !== undefined) patch.weight = weight;
       if (client_pct !== undefined) patch.client_pct = client_pct;

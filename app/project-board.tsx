@@ -409,7 +409,8 @@ export default function ProjectBoardScreen() {
         <View style={styles.outline}>
           {width >= 700 && <View style={styles.outlineHead}>
             <Text style={[styles.colHead, { flex: 1 }]}>Phase</Text>
-            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Week</Text>
+            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Start</Text>
+            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>End</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Weight</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Client</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>You</Text>
@@ -448,7 +449,7 @@ function BuildRow(props: {
   narrow: boolean;
   taskCount: number;
   onTasks: () => void;
-  onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
+  onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
   onAddSub: () => void;
   onDelete: () => void;
 }) {
@@ -460,6 +461,11 @@ function BuildRow(props: {
     if (name.trim() && name.trim() !== ph.name) props.onSave({ name: name.trim() });
   };
   const shift = (weeks: number) => props.onSave({ target_date: fridayOf(addDays(ph.target_date, weeks * 7)) });
+  const shiftStart = (weeks: number) => {
+    const cur = ph.start_date ?? ph.target_date;
+    const next = fridayOf(addDays(cur, weeks * 7));
+    props.onSave({ start_date: next > ph.target_date ? ph.target_date : next });
+  };
   const nameCell = (
       <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', paddingLeft: props.depth * (props.narrow ? 12 : 18), gap: 6 }}>
         <View style={[styles.dot, { backgroundColor: LEVEL[props.level].color }]} />
@@ -482,6 +488,20 @@ function BuildRow(props: {
           W{isoWeek(ph.target_date)} <Text style={styles.meta}>{dateTag(ph.target_date)}</Text>
         </Text>
         <Pressable hitSlop={6} onPress={() => shift(1)}>
+          <Text style={styles.arrow}>›</Text>
+        </Pressable>
+      </View>
+  );
+  const startShown = ph.start_date ?? ph.target_date;
+  const startCell = (
+      <View style={styles.weekBox}>
+        <Pressable hitSlop={6} onPress={() => shiftStart(-1)}>
+          <Text style={styles.arrow}>‹</Text>
+        </Pressable>
+        <Text style={styles.weekText}>
+          <Text style={styles.meta}>from </Text>W{isoWeek(startShown)}{ph.start_date ? '' : <Text style={styles.meta}> ?</Text>}
+        </Text>
+        <Pressable hitSlop={6} onPress={() => shiftStart(1)}>
           <Text style={styles.arrow}>›</Text>
         </Pressable>
       </View>
@@ -517,6 +537,7 @@ function BuildRow(props: {
           {actions}
         </View>
         <View style={[styles.narrowLine, { paddingLeft: props.depth * 12 + 14 }]}>
+          {startCell}
           {weekCell}
           {top && (
             <View style={styles.narrowPcts}>
@@ -533,6 +554,7 @@ function BuildRow(props: {
   return (
     <View style={[styles.buildRow, top && styles.buildRowTop]}>
       {nameCell}
+      {startCell}
       {weekCell}
       {top ? (
         <>

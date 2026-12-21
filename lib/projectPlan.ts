@@ -147,6 +147,11 @@ export async function updatePhase(
     .eq('user_id', userId)
     .eq('id', id);
   if (error) throw error;
+  // The start is never after the end: moving the end earlier pulls the start back with it.
+  if (fields.target_date && fields.start_date === undefined) {
+    const { error: e2 } = await supabase.from('project_phases').update({ start_date: fields.target_date }).eq('user_id', userId).eq('id', id).gt('start_date', fields.target_date);
+    if (e2) throw e2;
+  }
 }
 
 /** Ids of a phase and every phase inside it, at any depth. */
