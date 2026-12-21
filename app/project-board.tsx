@@ -319,6 +319,7 @@ export default function ProjectBoardScreen() {
         weightHint={weights.get(ph.id) ?? 0}
         styles={styles}
         c={c}
+        narrow={width < 700}
         onSave={(f) => run(() => updatePhase(userId!, ph.id, f))}
         onAddSub={() => run(() => createPhase(userId!, { project_id: project.id, parent_id: ph.id, name: 'New sub-phase', target_date: ph.target_date }))}
         onDelete={() => removePhase(ph)}
@@ -378,14 +379,14 @@ export default function ProjectBoardScreen() {
         </View>
       ) : (
         <View style={styles.outline}>
-          <View style={styles.outlineHead}>
+          {width >= 700 && <View style={styles.outlineHead}>
             <Text style={[styles.colHead, { flex: 1 }]}>Phase</Text>
             <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Week</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Weight</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Client</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>You</Text>
             <View style={{ width: 92 }} />
-          </View>
+          </View>}
           {buildRows(null, 0)}
           <NewPhaseRow styles={styles} c={c} onAdd={(name) => run(() => createPhase(userId!, { project_id: project.id, name, target_date: fridayOf(addDays(today, 7)) }))} />
         </View>
@@ -411,6 +412,7 @@ function BuildRow(props: {
   weightHint: number;
   styles: Styles;
   c: ThemeColors;
+  narrow: boolean;
   onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
   onAddSub: () => void;
   onDelete: () => void;
@@ -423,9 +425,8 @@ function BuildRow(props: {
     if (name.trim() && name.trim() !== ph.name) props.onSave({ name: name.trim() });
   };
   const shift = (weeks: number) => props.onSave({ target_date: fridayOf(addDays(ph.target_date, weeks * 7)) });
-  return (
-    <View style={[styles.buildRow, top && styles.buildRowTop]}>
-      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: props.depth * 18, gap: 6 }}>
+  const nameCell = (
+      <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', paddingLeft: props.depth * (props.narrow ? 12 : 18), gap: 6 }}>
         <View style={[styles.dot, { backgroundColor: LEVEL[props.level].color }]} />
         <TextInput
           style={[styles.nameInput, top && { fontWeight: '700' }, ph.done && styles.doneText]}
@@ -436,6 +437,8 @@ function BuildRow(props: {
           selectTextOnFocus
         />
       </View>
+  );
+  const weekCell = (
       <View style={styles.weekBox}>
         <Pressable hitSlop={6} onPress={() => shift(-1)}>
           <Text style={styles.arrow}>‹</Text>
@@ -447,15 +450,8 @@ function BuildRow(props: {
           <Text style={styles.arrow}>›</Text>
         </Pressable>
       </View>
-      {top ? (
-        <>
-          <Pct styles={styles} c={c} value={ph.weight} placeholder={String(Math.round(props.weightHint))} onSave={(v) => props.onSave({ weight: v })} />
-          <Pct styles={styles} c={c} value={ph.client_pct} onSave={(v) => props.onSave({ client_pct: v })} />
-          <Pct styles={styles} c={c} value={ph.my_pct} onSave={(v) => props.onSave({ my_pct: v })} />
-        </>
-      ) : (
-        <View style={{ width: 168 }} />
-      )}
+  );
+  const actions = (
       <View style={styles.rowActions}>
         <Pressable hitSlop={6} onPress={props.onAddSub} accessibilityLabel="Add sub-phase">
           <Text style={styles.act}>＋</Text>
@@ -467,6 +463,56 @@ function BuildRow(props: {
           <Text style={[styles.act, { color: c.danger }]}>🗑</Text>
         </Pressable>
       </View>
+  );
+  const weight = <Pct styles={styles} c={c} value={ph.weight} placeholder={String(Math.round(props.weightHint))} onSave={(v) => props.onSave({ weight: v })} />;
+  const client = <Pct styles={styles} c={c} value={ph.client_pct} onSave={(v) => props.onSave({ client_pct: v })} />;
+  const mine = <Pct styles={styles} c={c} value={ph.my_pct} onSave={(v) => props.onSave({ my_pct: v })} />;
+
+  if (props.narrow) {
+    // Phone: name + actions on top, week (and the %s on main phases) below.
+    return (
+      <View style={[styles.buildRowNarrow, top && styles.buildRowTop]}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          {nameCell}
+          {actions}
+        </View>
+        <View style={[styles.narrowLine, { paddingLeft: props.depth * 12 + 14 }]}>
+          {weekCell}
+          {top && (
+            <View style={styles.narrowPcts}>
+              <Labeled styles={styles} label="weight">{weight}</Labeled>
+              <Labeled styles={styles} label="client">{client}</Labeled>
+              <Labeled styles={styles} label="you">{mine}</Labeled>
+            </View>
+          )}
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.buildRow, top && styles.buildRowTop]}>
+      {nameCell}
+      {weekCell}
+      {top ? (
+        <>
+          {weight}
+          {client}
+          {mine}
+        </>
+      ) : (
+        <View style={{ width: 168 }} />
+      )}
+      {actions}
+    </View>
+  );
+}
+
+function Labeled({ styles, label, children }: { styles: Styles; label: string; children: ReactNode }) {
+  return (
+    <View style={{ alignItems: 'center', gap: 2 }}>
+      <Text style={styles.pctLabel}>{label}</Text>
+      {children}
     </View>
   );
 }
@@ -563,7 +609,11 @@ function createStyles(c: ThemeColors) {
     colHead: { fontSize: 11, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
     buildRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     buildRowTop: { backgroundColor: c.background },
-    nameInput: { flex: 1, fontSize: 14, color: c.text, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 6 },
+    buildRowNarrow: { gap: 4, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+    narrowLine: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 8 },
+    narrowPcts: { flexDirection: 'row', gap: 6 },
+    pctLabel: { fontSize: 10, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
+    nameInput: { flex: 1, minWidth: 0, fontSize: 14, color: c.text, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 6 },
     weekBox: { width: 118, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     arrow: { fontSize: 20, color: c.link, paddingHorizontal: 4 },
     weekText: { fontSize: 13, fontWeight: '600', color: c.text },
