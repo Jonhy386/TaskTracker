@@ -41,7 +41,8 @@ const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
 const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
-  { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
+  // Hidden for now; restore this line to bring the board back.
+  // { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
   { label: 'Gantt', icon: '📐', route: '/gantt' },
   { label: 'Client view', icon: '🤝', route: '/clients' },
   { label: 'Import from Outlook', icon: '📥', route: '/outlook-import' },
