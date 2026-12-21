@@ -114,6 +114,7 @@ export default function RootLayout() {
           <Stack.Screen name="gantt" options={{ title: 'Gantt' }} />
           <Stack.Screen name="project-board" options={{ title: 'Project board (new)' }} />
           <Stack.Screen name="clients" options={{ title: 'Client view' }} />
+          <Stack.Screen name="outlook-import" options={{ title: 'Import from Outlook' }} />
           <Stack.Screen
             name="edit-session"
             options={{ title: 'Time entry', presentation: 'modal' }}

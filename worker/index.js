@@ -1,15 +1,16 @@
 // Serves the PWA, plus:
 // GET /api/now -> running timer and next item for the iPhone widget (see supabase/migrations/2026-12-widget-now.sql,
 //                 updated by 2026-12-widget-estimate.sql: the next task carries estimate_minutes).
-// scheduled    -> every 5 minutes: Outlook calendar -> meetings (outlookSync.mjs; secret OUTLOOK_ICS_URL).
+// /api/outlook/* -> the app's "Import from Outlook" screen (outlookSync.mjs; secret OUTLOOK_ICS_URL).
 // /mcp         -> the TaskTracker connector for Claude on the phone, behind OAuth (see mcp/remote.mjs).
 import { withConnector } from '../mcp/remote.mjs';
-import { syncOutlook } from './outlookSync.mjs';
+import { handleOutlookApi } from './outlookSync.mjs';
 
 const app = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === '/api/now') return widgetNow(request, env);
+    if (url.pathname.startsWith('/api/outlook/')) return handleOutlookApi(request, env);
     return env.ASSETS.fetch(request);
   },
 };
@@ -17,13 +18,6 @@ const app = {
 // One provider per origin, so the same code works on workers.dev and in local dev.
 const providers = new Map();
 export default {
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(
-      syncOutlook(env).catch((err) => {
-        console.error('outlook sync failed:', err.message);
-      })
-    );
-  },
   fetch(request, env, ctx) {
     const origin = new URL(request.url).origin;
     if (!providers.has(origin)) providers.set(origin, withConnector(app, origin));

@@ -1,15 +1,13 @@
-// Outlook calendar -> meetings. The Worker runs this every few minutes (scheduled handler in index.js).
+// Outlook calendar -> meetings, on request (the app's "Import from Outlook" screen).
 // Reads João's published work calendar (an .ics feed; its URL is the Worker secret OUTLOOK_ICS_URL, never
-// in code) and keeps his meetings (tasks with task_type 'meeting') in step with it:
-//   - new Outlook meeting          -> a new meeting here (project guessed, see pickProject)
-//   - moved / renamed / retimed    -> the same meeting is updated
-//   - removed or cancelled         -> cancelled here (never deleted), only if untouched (no time logged)
-//   - already entered by hand      -> left alone, nothing duplicated (same day, overlapping time)
-// The sync only owns title, date and times. Project, category, minutes follow-up, prep etc. stay João's.
-// Needs the migration supabase/migrations/2026-12-outlook-sync.sql (tasks.ical_uid).
+// in code) and PROPOSES meetings; nothing is added until he ticks them and taps Import:
+//   GET  /api/outlook/proposals -> new meetings (with a suggested project), changed ones, ones gone from
+//                                  Outlook, whole-day holidays (days off) and the ones he skipped before
+//   POST /api/outlook/import    -> adds the ticked ones, updates, cancels (never deletes), adds days off
+// Only title, date and times follow Outlook. Project, category, minutes follow-up etc. stay João's.
+// Needs supabase/migrations/2026-12-outlook-sync.sql (tasks.ical_uid, user_settings.outlook_*).
 
 const WINDOW_DAYS = 35; // look this far ahead
-const MAX_CANCELS_PER_RUN = 15; // safety: a broken feed must never wipe the calendar
 const HOME_ZONE = 'Europe/Lisbon';
 const FALLBACK_PROJECT = 'KT Internal';
 const ZONES = {
@@ -138,14 +136,21 @@ function* occurrences(master, last) {
   }
 }
 
-/** Whole days marked "Out of office" in Outlook (holidays): a Set of 'YYYY-MM-DD'. */
-export function awayDays(events) {
-  const away = new Set();
+/** Whole-day "Out of office" blocks (holidays): [{label, from, to}] with `to` inclusive. */
+export function awayRanges(events) {
+  const out = [];
   for (const e of events) {
     if (e.busy !== 'OOF' || !(e.start.allDay || e.allDayFlag) || e.recurrenceId) continue;
-    const endNum = e.end ? dayNum(e.end.date) : dayNum(e.start.date) + 1; // DTEND of an all-day event is the day after
-    for (let n = dayNum(e.start.date); n < endNum && n < dayNum(e.start.date) + 60; n++) away.add(dateOf(n));
+    const last = e.end ? dayNum(e.end.date) - 1 : dayNum(e.start.date); // DTEND of an all-day event is the day after
+    out.push({ label: e.summary || 'Out of office', from: e.start.date, to: dateOf(Math.min(last, dayNum(e.start.date) + 59)) });
   }
+  return out;
+}
+
+/** The same days as a Set of 'YYYY-MM-DD'. */
+export function awayDays(events) {
+  const away = new Set();
+  for (const r of awayRanges(events)) for (let n = dayNum(r.from); n <= dayNum(r.to); n++) away.add(dateOf(n));
   return away;
 }
 
@@ -176,7 +181,7 @@ export function wantedMeetings(events, from, to) {
   }
   for (const o of overrides) slots.push({ uid: o.uid, origDate: toHome(o.recurrenceId).date, ev: o, start: o.start, end: o.end });
 
-  const away = awayDays(events); // holiday days: meetings repeating through them don't happen
+  const away = awayDays(events);
 
   const wanted = new Map();
   for (const s of slots) {
@@ -198,8 +203,8 @@ export function wantedMeetings(events, from, to) {
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The project whose name or alias appears in the title; else the fallback ("KT Internal"). */
-export function pickProject(title, projects) {
+/** The project whose name or alias appears in the title; else the fallback ("KT Internal"), or null when `strict`. */
+export function pickProject(title, projects, strict = false) {
   const t = norm(title);
   let best = null;
   for (const p of projects) {
@@ -209,7 +214,8 @@ export function pickProject(title, projects) {
       if (new RegExp(`(^|[^a-z0-9])${escapeRe(norm(n))}($|[^a-z0-9])`).test(t) && (!best || n.length > best.len)) best = { p, len: n.length };
     }
   }
-  return best?.p ?? projects.find((p) => p.name === FALLBACK_PROJECT) ?? projects.find((p) => p.kind === 'work' && !p.is_closed) ?? null;
+  if (best || strict) return best?.p ?? null; // strict: no guess when nothing matches
+  return projects.find((p) => p.name === FALLBACK_PROJECT) ?? projects.find((p) => p.kind === 'work' && !p.is_closed) ?? null;
 }
 
 /** Dates a hand-entered meeting really takes place in [from, to]: [{date, start_time, end_time}] */
@@ -241,104 +247,153 @@ export function sameAsManual(manual, wantedMeeting) {
   return [...words(wantedMeeting.title)].some((w) => mw.has(w));
 }
 
-// ---------- the sync ----------
-export async function syncOutlook(env, { now = new Date(), log = console.log } = {}) {
-  if (!env.OUTLOOK_ICS_URL) return { skipped: 'OUTLOOK_ICS_URL not set' };
-  const res = await fetch(env.OUTLOOK_ICS_URL, { headers: { accept: 'text/calendar' } });
-  if (!res.ok) throw new Error(`Outlook feed answered ${res.status}`);
-  const events = parseIcs(await res.text());
-  if (events.length === 0) throw new Error('Outlook feed had no events; leaving meetings untouched');
+// ---------- proposals and import ----------
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
+async function openDb(env) {
+  const { createDb } = await import('../mcp/tools.mjs'); // loaded only when needed (keeps the parser dependency-free)
+  return createDb({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, userId: env.TASKTRACKER_USER_ID });
+}
+
+async function loadEvents(env) {
+  const res = await fetch(env.OUTLOOK_ICS_URL, { headers: { accept: 'text/calendar' } });
+  if (!res.ok) throw new Error(`Outlook answered ${res.status}`);
+  const events = parseIcs(await res.text());
+  if (events.length === 0) throw new Error('The Outlook calendar had no events');
+  return events;
+}
+
+async function buildProposals(env, db, uid, now) {
+  const events = await loadEvents(env);
   const today = zoneParts(HOME_ZONE, now.getTime()).date;
   const to = addDays(today, WINDOW_DAYS);
   const wanted = wantedMeetings(events, today, to);
-
-  const { createDb } = await import('../mcp/tools.mjs'); // loaded only when syncing (keeps the parser dependency-free)
-  const db = createDb({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, userId: env.TASKTRACKER_USER_ID });
-  const uid = await db.userId();
-  const [synced, manual, projects] = await Promise.all([
+  const [synced, manual, projects, [settings]] = await Promise.all([
     db.rest('GET', `tasks?user_id=eq.${uid}&task_type=eq.meeting&ical_uid=not.is.null&due_date=gte.${addDays(today, -60)}&select=*`),
     db.rest('GET', `tasks?user_id=eq.${uid}&task_type=eq.meeting&ical_uid=is.null&status=neq.cancelled&select=id,title,due_date,start_time,end_time,repeat_days,moved_dates`),
-    db.rest('GET', `projects?user_id=eq.${uid}&select=id,name,aliases,kind,is_closed&order=name`),
+    db.rest('GET', `projects?user_id=eq.${uid}&select=id,name,aliases,kind,is_closed,color&order=name`),
+    db.rest('GET', `user_settings?user_id=eq.${uid}&select=days_off,outlook_skipped`),
   ]);
   const byKey = new Map(synced.map((r) => [r.ical_uid, r]));
+  const skipped = new Set(settings?.outlook_skipped ?? []);
   const manualSlots = manual.flatMap((m) => manualOccurrences(m, today, to));
-  const stats = { created: 0, updated: 0, cancelled: 0, adoptedManual: 0 };
+  const items = [];
+  let alreadyEntered = 0;
 
   for (const [key, w] of wanted) {
     const row = byKey.get(key);
     if (row) {
-      if (row.status === 'cancelled' || row.status === 'done') continue; // João closed it himself: leave it
+      if (row.status === 'cancelled' || row.status === 'done') continue;
       if (row.title !== w.title || row.due_date !== w.date || row.start_time !== w.start_time || row.end_time !== w.end_time) {
-        await db.rest('PATCH', `tasks?id=eq.${encodeURIComponent(row.id)}&user_id=eq.${uid}`, { title: w.title, due_date: w.date, start_time: w.start_time, end_time: w.end_time, updated_at: new Date().toISOString() });
-        stats.updated++;
+        items.push({ kind: 'changed', key, task_id: row.id, project_id: row.project_id, ...w, old: { title: row.title, date: row.due_date, start_time: row.start_time, end_time: row.end_time } });
       }
       continue;
     }
-    const slot = { date: w.date, start_time: w.start_time, end_time: w.end_time };
-    if (manualSlots.some((m) => sameAsManual(m, { ...slot, title: w.title }))) {
-      stats.adoptedManual++; // entered by hand already: don't duplicate
+    if (manualSlots.some((m) => sameAsManual(m, { date: w.date, start_time: w.start_time, end_time: w.end_time, title: w.title }))) {
+      alreadyEntered++; // typed in by hand already
       continue;
     }
-    // Same series seen before? Reuse the project João gave it (or the sibling's guess).
     const series = key.slice(0, key.lastIndexOf('|'));
     const sibling = synced.filter((r) => r.ical_uid.startsWith(`${series}|`)).sort((a, b) => (b.due_date > a.due_date ? 1 : -1))[0];
-    const project = sibling ? { id: sibling.project_id } : pickProject(w.title, projects);
-    if (!project) continue;
-    const now2 = new Date().toISOString();
-    await db.rest('POST', 'tasks', {
-      id: crypto.randomUUID(),
-      user_id: uid,
-      title: w.title,
-      project_id: project.id,
-      due_date: w.date,
-      status: 'not_started',
-      created_at: now2,
-      updated_at: now2,
-      total_time_seconds: 0,
-      task_type: 'meeting',
-      start_time: w.start_time,
-      end_time: w.end_time,
-      needs_minutes: sibling?.needs_minutes ?? null,
-      created_by: 'outlook',
-      ical_uid: key,
-    });
-    stats.created++;
+    const guess = sibling ? projects.find((p) => p.id === sibling.project_id) : pickProject(w.title, projects, true);
+    items.push({ kind: skipped.has(key) ? 'skipped' : 'new', key, ...w, project_id: guess?.id ?? null, matched: !!guess });
   }
+  const gone = synced
+    .filter((r) => r.due_date >= today && r.due_date <= to && r.status === 'not_started' && !(r.total_time_seconds > 0) && !wanted.has(r.ical_uid))
+    .map((r) => ({ task_id: r.id, title: r.title, date: r.due_date, start_time: r.start_time, end_time: r.end_time, project_id: r.project_id }));
 
-  // Gone from Outlook (removed, cancelled, or moved out of the window): cancel, unless it was already worked on.
-  const gone = synced.filter((r) => r.due_date >= today && r.due_date <= to && r.status === 'not_started' && !(r.total_time_seconds > 0) && !wanted.has(r.ical_uid));
-  if (gone.length > MAX_CANCELS_PER_RUN) {
-    log(`outlook sync: ${gone.length} meetings would be cancelled at once; skipping that part as a precaution`);
-  } else {
-    for (const r of gone) {
-      await db.rest('PATCH', `tasks?id=eq.${encodeURIComponent(r.id)}&user_id=eq.${uid}`, { status: 'cancelled', updated_at: new Date().toISOString() });
-      stats.cancelled++;
+  const have = new Set(settings?.days_off ?? []);
+  const daysOff = [];
+  for (const r of awayRanges(events)) {
+    const dates = [];
+    for (let n = Math.max(dayNum(r.from), dayNum(today)); n <= Math.min(dayNum(r.to), dayNum(to)); n++) {
+      const d = dateOf(n);
+      if (isoWeekday(d) <= 5 && !have.has(d)) dates.push(d);
     }
+    if (dates.length) daysOff.push({ label: r.label, from: r.from, to: r.to, dates });
   }
-  stats.daysOff = await syncDaysOff(db, uid, awayDays(events), today, to);
-  log(`outlook sync: ${JSON.stringify(stats)} (${wanted.size} meetings in the next ${WINDOW_DAYS} days)`);
-  return stats;
+  items.sort((a, b) => (a.date + a.start_time).localeCompare(b.date + b.start_time));
+  return {
+    today,
+    to,
+    alreadyEntered,
+    projects: projects.filter((p) => p.kind !== 'personal' && !p.is_closed).map((p) => ({ id: p.id, name: p.name, color: p.color })),
+    items,
+    gone,
+    daysOff,
+  };
 }
 
-/**
- * Holiday blocks from Outlook become days off in the app (user_settings.days_off).
- * outlook_days_off remembers which ones came from Outlook, so a holiday removed there is taken off again
- * while days João added by hand stay.
- */
-async function syncDaysOff(db, uid, away, today, to) {
-  const [row] = await db.rest('GET', `user_settings?user_id=eq.${uid}&select=days_off,outlook_days_off`);
-  if (!row) return 0;
-  const mine = new Set(row.days_off ?? []);
-  const fromOutlook = new Set(row.outlook_days_off ?? []);
-  const want = [...away].filter((d) => d >= today && d <= to);
-  const next = new Set(mine);
-  for (const d of fromOutlook) if (d >= today && !away.has(d)) next.delete(d); // no longer a holiday in Outlook
-  for (const d of want) next.add(d);
-  const nextOutlook = new Set([...fromOutlook].filter((d) => d < today || away.has(d)));
-  for (const d of want) nextOutlook.add(d);
-  const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
-  if (same(next, mine) && same(nextOutlook, fromOutlook)) return 0;
-  await db.rest('PATCH', `user_settings?user_id=eq.${uid}`, { days_off: [...next].sort(), outlook_days_off: [...nextOutlook].sort(), updated_at: new Date().toISOString() });
-  return next.size - mine.size;
+async function applyImport(db, uid, body) {
+  const projects = await db.rest('GET', `projects?user_id=eq.${uid}&select=id`);
+  const projectIds = new Set(projects.map((p) => p.id));
+  const existing = await db.rest('GET', 'tasks?user_id=eq.' + uid + '&task_type=eq.meeting&ical_uid=not.is.null&select=id,ical_uid,status');
+  const known = new Map(existing.map((r) => [r.ical_uid, r]));
+  const knownIds = new Set(existing.map((r) => r.id));
+  const nowIso = () => new Date().toISOString();
+  const result = { created: 0, updated: 0, cancelled: 0, daysOff: 0, skipped: 0 };
+  const okTimes = (m) => DATE_RE.test(m.date ?? '') && TIME_RE.test(m.start_time ?? '') && TIME_RE.test(m.end_time ?? '') && m.end_time > m.start_time;
+
+  for (const m of body.create ?? []) {
+    if (!okTimes(m) || !projectIds.has(m.project_id) || !m.key || known.has(m.key)) continue;
+    const t = nowIso();
+    await db.rest('POST', 'tasks', {
+      id: crypto.randomUUID(), user_id: uid, title: String(m.title ?? 'Meeting').slice(0, 200), project_id: m.project_id, due_date: m.date,
+      status: 'not_started', created_at: t, updated_at: t, total_time_seconds: 0, task_type: 'meeting', start_time: m.start_time, end_time: m.end_time,
+      created_by: 'outlook', ical_uid: m.key,
+    });
+    result.created++;
+  }
+  for (const m of body.update ?? []) {
+    if (!okTimes(m) || !knownIds.has(m.task_id)) continue;
+    await db.rest('PATCH', `tasks?id=eq.${encodeURIComponent(m.task_id)}&user_id=eq.${uid}`, { title: String(m.title ?? 'Meeting').slice(0, 200), due_date: m.date, start_time: m.start_time, end_time: m.end_time, updated_at: nowIso() });
+    result.updated++;
+  }
+  for (const id of body.cancel ?? []) {
+    if (!knownIds.has(id)) continue;
+    await db.rest('PATCH', `tasks?id=eq.${encodeURIComponent(id)}&user_id=eq.${uid}`, { status: 'cancelled', updated_at: nowIso() });
+    result.cancelled++;
+  }
+
+  const [settings] = await db.rest('GET', `user_settings?user_id=eq.${uid}&select=days_off,outlook_days_off,outlook_skipped`);
+  if (settings) {
+    const daysOff = new Set(settings.days_off ?? []);
+    const fromOutlook = new Set(settings.outlook_days_off ?? []);
+    for (const d of body.daysOff ?? []) if (DATE_RE.test(d) && !daysOff.has(d)) { daysOff.add(d); fromOutlook.add(d); result.daysOff++; }
+    const skipped = new Set(settings.outlook_skipped ?? []);
+    for (const k of body.skip ?? []) if (typeof k === 'string' && k.length < 400) { skipped.add(k); result.skipped++; }
+    for (const m of body.create ?? []) skipped.delete(m.key); // imported after all
+    await db.rest('PATCH', `user_settings?user_id=eq.${uid}`, {
+      days_off: [...daysOff].sort(), outlook_days_off: [...fromOutlook].sort(), outlook_skipped: [...skipped].sort().slice(-500), updated_at: nowIso(),
+    });
+  }
+  return result;
+}
+
+/** Only João may call these: the app sends his sign-in token, checked against Supabase. */
+async function signedInUserId(request, env) {
+  const auth = request.headers.get('authorization') ?? '';
+  if (!/^Bearer\s+\S+/.test(auth)) return null;
+  const res = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, { headers: { apikey: env.SUPABASE_ANON_KEY, authorization: auth } });
+  if (!res.ok) return null;
+  return (await res.json())?.id ?? null;
+}
+
+export async function handleOutlookApi(request, env, now = new Date()) {
+  const path = new URL(request.url).pathname;
+  try {
+    if (!env.OUTLOOK_ICS_URL) return json({ error: 'not_configured' }, 503);
+    const caller = await signedInUserId(request, env);
+    const db = await openDb(env);
+    const uid = await db.userId();
+    if (!caller || caller !== uid) return json({ error: 'sign_in' }, 401);
+    if (path === '/api/outlook/proposals' && request.method === 'GET') return json(await buildProposals(env, db, uid, now));
+    if (path === '/api/outlook/import' && request.method === 'POST') return json(await applyImport(db, uid, await request.json()));
+    return json({ error: 'not_found' }, 404);
+  } catch (err) {
+    console.error('outlook api failed:', err.message);
+    return json({ error: 'failed', message: String(err.message).slice(0, 200) }, 502);
+  }
 }

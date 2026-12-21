@@ -7,8 +7,6 @@
     // OAuth tokens for the Claude connector (mcp/remote.mjs)
     { "binding": "OAUTH_KV", "id": "3939f4a2d92549bf9e6014b1fd273274" }
   ],
-  // Outlook calendar sync (worker/outlookSync.mjs); needs the secret OUTLOOK_ICS_URL
-  "triggers": { "crons": ["*/5 * * * *"] },
   "observability": {
     "enabled": true
   },
