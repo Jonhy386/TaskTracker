@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { TaskDetail } from '../../app/task/[id]';
 import { formatDuration, formatHours } from '../../lib/format';
-import { formatMeetingTime, occurrenceDone, occursOn } from '../../lib/meetings';
+import { formatMeetingTime, meetingDoneOn, occurrenceDone, occursOn } from '../../lib/meetings';
 import { withRemainingHours, type PlanItem } from '../../lib/planner';
 import {
   createTask,
@@ -119,7 +119,7 @@ export function TodayDesktop() {
   const isPersonal = (t: Task) => projectById.get(t.project_id)?.kind === 'personal';
   const shown = (t: Task) => showPersonal || !isPersonal(t);
   const allMeetings = tasks
-    .filter((t) => occursOn(t, todayKey))
+    .filter((t) => occursOn(t, todayKey) && !meetingDoneOn(t, todayKey))
     .sort((a, b) => (a.start_time ?? '').localeCompare(b.start_time ?? ''));
   const meetings = allMeetings.filter(shown);
   const plannedIds = new Set((planned ?? []).map((i) => i.task_id));

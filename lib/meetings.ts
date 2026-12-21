@@ -138,6 +138,12 @@ export function occursOn(task: Task, date: string): boolean {
   return seriesOn(task, date);
 }
 
+/** Done for `date`: a one-off meeting marked done, or that day's occurrence ticked. */
+export function meetingDoneOn(task: Task, date: string): boolean {
+  if (task.status === 'done') return true;
+  return repeatDays(task).length > 0 && occurrenceDone(task, date);
+}
+
 export function formatMeetingTime(task: Pick<Task, 'start_time' | 'end_time'>): string {
   return task.start_time && task.end_time ? `${task.start_time}–${task.end_time}` : '';
 }
