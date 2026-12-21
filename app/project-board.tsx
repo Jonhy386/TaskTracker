@@ -27,7 +27,8 @@ import {
   type ProjectPhase,
 } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
-import { listOthersTasks, listProjects, listTasks, updateTask } from '../lib/queries';
+import { createTask, listOthersTasks, listProjects, listTasks, updateTask } from '../lib/queries';
+import { PhaseTasks } from '../components/PhaseTasks';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
@@ -106,6 +107,8 @@ export default function ProjectBoardScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(readSelected());
   const [mode, setMode] = useState<'review' | 'build'>('review');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
+  const [taskPhaseId, setTaskPhaseId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -172,6 +175,11 @@ export default function ProjectBoardScreen() {
     else counts.ok++;
   }
   const work = [...tasks, ...others].filter((t) => t.project_id === project.id && !isMeeting(t) && !isRepeatingTask(t));
+  const taskPhase = taskPhaseId ? own.find((p) => p.id === taskPhaseId) ?? null : null;
+  const phasePath = (ph: ProjectPhase): string => {
+    const parent = ph.parent_id ? own.find((p) => p.id === ph.parent_id) : undefined;
+    return parent ? `${phasePath(parent)} › ${ph.name}` : ph.name;
+  };
   const nextTaskOf = (phaseId: string) => {
     const ids = new Set<string>([phaseId]);
     let grew = true;
@@ -309,8 +317,11 @@ export default function ProjectBoardScreen() {
   };
 
   // ---------- build: the plan as an editable outline ----------
+  // Finished phases (and what's inside them) stay hidden unless asked for.
+  const countDone = (parentId: string | null): number =>
+    kids(parentId).reduce((n, ph) => n + (ph.done ? 1 : countDone(ph.id)), 0);
   const buildRows = (parentId: string | null, depth: number): ReactNode[] =>
-    kids(parentId).flatMap((ph) => [
+    kids(parentId).filter((ph) => showDone || !ph.done).flatMap((ph) => [
       <BuildRow
         key={ph.id}
         ph={ph}
@@ -320,6 +331,8 @@ export default function ProjectBoardScreen() {
         styles={styles}
         c={c}
         narrow={width < 700}
+        taskCount={work.filter((t) => t.phase_id === ph.id && isOpen(t)).length}
+        onTasks={() => setTaskPhaseId(ph.id)}
         onSave={(f) => run(() => updatePhase(userId!, ph.id, f))}
         onAddSub={() => run(() => createPhase(userId!, { project_id: project.id, parent_id: ph.id, name: 'New sub-phase', target_date: ph.target_date }))}
         onDelete={() => removePhase(ph)}
@@ -377,6 +390,20 @@ export default function ProjectBoardScreen() {
             </Pressable>
           )}
         </View>
+      ) : taskPhase ? (
+        <PhaseTasks
+          title={phasePath(taskPhase)}
+          tasks={work.filter((t) => t.phase_id === taskPhase.id)}
+          today={today}
+          onBack={() => setTaskPhaseId(null)}
+          onAdd={(title) =>
+            run(async () => {
+              const t = await createTask(db, { title, project_id: project.id });
+              await updateTask(db, t.id, { phase_id: taskPhase.id });
+            })
+          }
+          onEdit={(t, f) => run(() => updateTask(db, t.id, f))}
+        />
       ) : (
         <View style={styles.outline}>
           {width >= 700 && <View style={styles.outlineHead}>
@@ -385,10 +412,15 @@ export default function ProjectBoardScreen() {
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Weight</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Client</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>You</Text>
-            <View style={{ width: 92 }} />
+            <View style={{ width: 140 }} />
           </View>}
           {buildRows(null, 0)}
           <NewPhaseRow styles={styles} c={c} onAdd={(name) => run(() => createPhase(userId!, { project_id: project.id, name, target_date: fridayOf(addDays(today, 7)) }))} />
+          {(showDone || countDone(null) > 0) && (
+            <Pressable style={styles.doneToggle} onPress={() => setShowDone((v) => !v)}>
+              <Text style={styles.meta}>{showDone ? '🏁 Hide finished' : `🏁 ${countDone(null)} finished · show`}</Text>
+            </Pressable>
+          )}
         </View>
       )}
     </ScrollView>
@@ -413,6 +445,8 @@ function BuildRow(props: {
   styles: Styles;
   c: ThemeColors;
   narrow: boolean;
+  taskCount: number;
+  onTasks: () => void;
   onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
   onAddSub: () => void;
   onDelete: () => void;
@@ -453,6 +487,9 @@ function BuildRow(props: {
   );
   const actions = (
       <View style={styles.rowActions}>
+        <Pressable hitSlop={6} onPress={props.onTasks} accessibilityLabel="Tasks" style={styles.taskBtn}>
+          <Text style={styles.taskBtnText}>📝{props.taskCount ? ` ${props.taskCount}` : ''}</Text>
+        </Pressable>
         <Pressable hitSlop={6} onPress={props.onAddSub} accessibilityLabel="Add sub-phase">
           <Text style={styles.act}>＋</Text>
         </Pressable>
@@ -609,6 +646,7 @@ function createStyles(c: ThemeColors) {
     colHead: { fontSize: 11, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
     buildRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     buildRowTop: { backgroundColor: c.background },
+    doneToggle: { paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
     buildRowNarrow: { gap: 4, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     narrowLine: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 8 },
     narrowPcts: { flexDirection: 'row', gap: 6 },
@@ -618,7 +656,9 @@ function createStyles(c: ThemeColors) {
     arrow: { fontSize: 20, color: c.link, paddingHorizontal: 4 },
     weekText: { fontSize: 13, fontWeight: '600', color: c.text },
     pctInput: { width: 52, textAlign: 'center', fontSize: 14, color: c.text, borderWidth: 1, borderColor: c.border, borderRadius: 6, paddingVertical: 5, backgroundColor: c.background },
-    rowActions: { width: 92, flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
+    taskBtn: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 8, backgroundColor: c.surfaceAlt },
+    taskBtnText: { fontSize: 13, color: c.text, fontWeight: '600' },
+    rowActions: { width: 140, alignItems: 'center', flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
     act: { fontSize: 16, color: c.text },
   });
 }
