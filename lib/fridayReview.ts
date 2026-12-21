@@ -382,3 +382,64 @@ export async function listStaleTasks(
   ]);
   return { days, stale: findStaleTasks({ tasks: deps.tasks, projects: deps.projects, lastSessionByTask: sessions, plannedIds, days }) };
 }
+
+// ---------- task picker (shared by the Friday review and Plan my week) ----------
+
+/** Rows a picker group shows before "+N more". */
+const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
+
+/** Rows a picker group shows before "+N more". */
+export const PICK_FOLD = 6;
+
+export interface PickGroup {
+  key: string;
+  label: string;
+  /** The week's planned tasks: always shown unfolded. */
+  planned: boolean;
+  tasks: Task[];
+}
+
+/**
+ * Tasks the objective editor offers to link, grouped so the right one is quick
+ * to find: planned in the objective's week first, then the chosen phase, then
+ * by phase (project chosen) or by project (none chosen). Inside a group: late
+ * or soonest due first, then most recently touched. Linked tasks stay in the
+ * list (ticked) so a second tap unlinks. Others' tasks are left out.
+ */
+export function pickerGroups(input: {
+  tasks: Task[];
+  projectId: string | null;
+  phaseId: string | null;
+  planned: Set<string>;
+  workProjectIds: Set<string>;
+  projName: (id: string) => string;
+  phName: (id: string | null | undefined) => string | null;
+  query: string;
+  weekLabel: string;
+}): PickGroup[] {
+  const { projectId, phaseId, planned, query } = input;
+  const pool = input.tasks
+    .filter((t) => isOpen(t) && !isMeeting(t) && !t.assignee)
+    .filter((t) => (projectId ? t.project_id === projectId : input.workProjectIds.has(t.project_id)))
+    .filter((t) => {
+      if (!query) return true;
+      return [t.title, input.projName(t.project_id), input.phName(t.phase_id) ?? ''].some((s) => s.toLowerCase().includes(query));
+    })
+    .sort((a, b) => {
+      const da = a.due_date ?? '9999', dbb = b.due_date ?? '9999';
+      if (da !== dbb) return da < dbb ? -1 : 1;
+      return a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0;
+    });
+  const groups = new Map<string, PickGroup>();
+  const add = (key: string, label: string, t: Task, isPlanned = false) => {
+    if (!groups.has(key)) groups.set(key, { key, label, planned: isPlanned, tasks: [] });
+    groups.get(key)!.tasks.push(t);
+  };
+  for (const t of pool) {
+    if (planned.has(t.id)) add('planned', input.weekLabel, t, true);
+    else if (projectId) add(`ph:${t.phase_id ?? ''}`, input.phName(t.phase_id) ?? input.projName(t.project_id), t);
+    else add(`pr:${t.project_id}`, input.projName(t.project_id), t);
+  }
+  const rank = (g: PickGroup) => (g.planned ? 0 : phaseId && g.key === `ph:${phaseId}` ? 1 : g.key === 'ph:' ? 3 : 2);
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.tasks.length - a.tasks.length);
+}
