@@ -113,6 +113,15 @@ async function pullFromCloud(db: SQLiteDatabase, userId: string): Promise<boolea
 
     const remoteIds = new Set(data.map((row: any) => row.id as string));
     for (const row of data) {
+      // Never overwrite a row with a local change waiting to be pushed. The
+      // earlier pending list can be stale, so a Stop tapped during a pull was
+      // undone by the older cloud copy (the timer restarted itself).
+      const waiting = await db.getFirstAsync<{ n: number }>(
+        'SELECT COUNT(*) as n FROM sync_outbox WHERE table_name = ? AND row_id = ?',
+        table,
+        row.id
+      );
+      if ((waiting?.n ?? 0) > 0) continue;
       if (!changed) {
         const local = await readLocalRow(db, table, row.id);
         if (!local || !sameRow(toCloudRow(table, local, userId), toCloudRow(table, row, userId))) changed = true;

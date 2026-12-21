@@ -9,13 +9,14 @@ import { useThemeColors, type ThemeColors } from '../../lib/theme';
 const ITEMS: {
   label: string;
   icon: string;
-  route: '/friday-review' | '/project-plans' | '/project-board' | '/gantt' | '/clients' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/settings';
+  route: '/friday-review' | '/project-plans' | '/project-board' | '/gantt' | '/clients' | '/outlook-import' | '/tasks' | '/ideas' | '/calendar' | '/needs-review' | '/estimates' | '/classify' | '/settings';
 }[] = [
   { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
   { label: 'Project plans', icon: '🧭', route: '/project-plans' },
   { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
   { label: 'Gantt', icon: '📐', route: '/gantt' },
   { label: 'Client view', icon: '🤝', route: '/clients' },
+  { label: 'Import from Outlook', icon: '📥', route: '/outlook-import' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },

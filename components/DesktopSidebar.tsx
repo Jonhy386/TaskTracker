@@ -21,6 +21,7 @@ type Route =
   | '/project-board'
   | '/gantt'
   | '/clients'
+  | '/outlook-import'
   | '/calendar'
   | '/reports'
   | '/needs-review'
@@ -43,6 +44,7 @@ const MORE: { label: string; icon: string; route: Route }[] = [
   { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
   { label: 'Gantt', icon: '📐', route: '/gantt' },
   { label: 'Client view', icon: '🤝', route: '/clients' },
+  { label: 'Import from Outlook', icon: '📥', route: '/outlook-import' },
   { label: 'Tasks', icon: '✅', route: '/tasks' },
   { label: 'Ideas', icon: '💡', route: '/ideas' },
   { label: 'Calendar', icon: '📅', route: '/calendar' },
