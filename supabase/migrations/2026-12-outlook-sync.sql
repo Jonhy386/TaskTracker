@@ -1,0 +1,4 @@
+-- Outlook calendar sync (Dec 2026): meetings created from João's published work calendar.
+-- ical_uid = feed UID + '|' + the occurrence's original date, so a moved occurrence stays the same meeting.
+alter table tasks add column if not exists ical_uid text;
+create index if not exists tasks_ical_uid_idx on tasks (user_id, ical_uid) where ical_uid is not null;
