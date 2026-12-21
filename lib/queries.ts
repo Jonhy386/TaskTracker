@@ -383,19 +383,19 @@ export async function listPausedSessions(db: SQLiteDatabase): Promise<PausedTime
 }
 
 /** Pause: stop the clock but keep the work on the paused list. */
-export async function pauseTimer(db: SQLiteDatabase): Promise<void> {
+export async function pauseTimerInner(db: SQLiteDatabase): Promise<void> {
   const running = await getRunningSession(db);
   if (running) await pauseSession(db, running);
   notifyTimer();
 }
 
 /** Resume a paused entry (pauses whatever is running now). */
-export async function resumePaused(db: SQLiteDatabase, sessionId: string): Promise<void> {
+export async function resumePausedInner(db: SQLiteDatabase, sessionId: string): Promise<void> {
   const s = await db.getFirstAsync<TimeSession>('SELECT * FROM time_sessions WHERE id = ?', sessionId);
   if (!s) return;
   await setPaused(db, [s.id], 0);
-  if (s.task_id) await startTimer(db, s.task_id);
-  else await startProjectTimer(db, s.project_id);
+  if (s.task_id) await startTimerInner(db, s.task_id);
+  else await startProjectTimerInner(db, s.project_id);
 }
 
 /** Take an entry off the paused list without resuming it. */
@@ -405,9 +405,9 @@ export async function dropPaused(db: SQLiteDatabase, sessionId: string): Promise
 }
 
 /** Stop the running timer and clear the paused list. */
-export async function stopAllTimers(db: SQLiteDatabase): Promise<void> {
+export async function stopAllTimersInner(db: SQLiteDatabase): Promise<void> {
   const running = await getRunningSession(db);
-  if (running) await stopTimer(db, running.id, { resume: false });
+  if (running) await stopTimerInner(db, running.id, { resume: false });
   const rows = await db.getAllAsync<{ id: string }>('SELECT id FROM time_sessions WHERE paused = 1');
   await setPaused(db, rows.map((r) => r.id), 0);
   notifyTimer();
@@ -458,7 +458,7 @@ export async function isMeetingLogged(db: SQLiteDatabase, taskId: string, date: 
 
 // Starting a timer on a task pauses whatever timer is currently running
 // (see Paused timers above); starting the one already running does nothing.
-export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<TimeSession> {
+export async function startTimerInner(db: SQLiteDatabase, taskId: string): Promise<TimeSession> {
   const current = await getRunningSession(db);
   if (current?.task_id === taskId) return current;
   const id = generateId();
@@ -501,7 +501,7 @@ export async function startTimer(db: SQLiteDatabase, taskId: string): Promise<Ti
 
 // Starting a timer for a project directly (no task yet) — same rule: the
 // running timer is paused.
-export async function startProjectTimer(
+export async function startProjectTimerInner(
   db: SQLiteDatabase,
   projectId: string
 ): Promise<TimeSession> {
@@ -540,7 +540,7 @@ export async function startProjectTimer(
  * Stops a timer. By default the most recently paused timer then resumes,
  * so an interruption hands back to what you were doing.
  */
-export async function stopTimer(
+export async function stopTimerInner(
   db: SQLiteDatabase,
   sessionId: string,
   { resume = true }: { resume?: boolean } = {}
@@ -558,7 +558,7 @@ export async function stopTimer(
   });
   if (stopped && resume) {
     const [next] = await listPausedSessions(db);
-    if (next) await resumePaused(db, next.id);
+    if (next) await resumePausedInner(db, next.id);
   }
   notifyTimer();
 }
@@ -947,3 +947,27 @@ export async function splitSession(db: SQLiteDatabase, sessionId: string, pieces
   await moveSession(db, sessionId, first.projectId, first.taskId);
   for (const p of rest) await createFinishedSession(db, p.projectId, p.taskId, p.start, p.end);
 }
+
+// Timer changes run one at a time: overlapping start/stop taps used to collide
+// in the DB transaction, so Start silently did nothing.
+let serialTimerChain: Promise<unknown> = Promise.resolve();
+function serialTimer<T>(fn: () => Promise<T>): Promise<T> {
+  const run = serialTimerChain.then(fn, fn);
+  serialTimerChain = run.catch(() => undefined);
+  return run;
+}
+export const startTimer = (db: SQLiteDatabase, taskId: string): Promise<TimeSession> =>
+  serialTimer(() => startTimerInner(db, taskId));
+export const startProjectTimer = (db: SQLiteDatabase, projectId: string): Promise<TimeSession> =>
+  serialTimer(() => startProjectTimerInner(db, projectId));
+export const stopTimer = (
+  db: SQLiteDatabase,
+  sessionId: string,
+  opts: { resume?: boolean } = {}
+): Promise<void> => serialTimer(() => stopTimerInner(db, sessionId, opts));
+export const pauseTimer = (db: SQLiteDatabase): Promise<void> =>
+  serialTimer(() => pauseTimerInner(db));
+export const resumePaused = (db: SQLiteDatabase, sessionId: string): Promise<void> =>
+  serialTimer(() => resumePausedInner(db, sessionId));
+export const stopAllTimers = (db: SQLiteDatabase): Promise<void> =>
+  serialTimer(() => stopAllTimersInner(db));
