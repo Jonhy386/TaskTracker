@@ -158,6 +158,14 @@ export default function FridayReviewScreen() {
   );
 
   const phasesById = useMemo(() => new Map(phases.map((p) => [p.id, p])), [phases]);
+  // Task ids planned in a week (frozen plan for the reviewed week, saved plans
+  // for the next two): the task picker lists these first.
+  const plannedIn = (w: string): Set<string> => {
+    const days = w === week ? baseline?.days : nextPlans[w];
+    const ids = (days ?? []).flatMap((d) => d.items.map((i) => i.task_id));
+    if (w === week && baseline) ids.push(...baseline.overflow.map((i) => i.task_id));
+    return new Set(ids);
+  };
   const phaseName = (id: string | null | undefined) => (id ? phasesById.get(id)?.name ?? null : null);
   const emailInput = useMemo<PlanEmailInput>(
     () => ({
@@ -320,6 +328,8 @@ export default function FridayReviewScreen() {
           projects={projects}
           tasks={tasks}
           phases={phases}
+          week={o.week_start}
+          planned={plannedIn(o.week_start)}
           styles={styles}
           c={c}
           onCancel={() => setEditing(null)}
@@ -396,6 +406,8 @@ export default function FridayReviewScreen() {
             projects={projects}
             tasks={tasks}
             phases={phases}
+            week={w}
+            planned={plannedIn(w)}
             styles={styles}
             c={c}
             onCancel={() => setEditing(null)}
@@ -880,6 +892,9 @@ function ObjectiveEditor(props: {
   projects: Project[];
   tasks: Task[];
   phases: ProjectPhase[];
+  /** Monday of the objective's week, and the task ids planned in it. */
+  week: string;
+  planned: Set<string>;
   styles: Styles;
   c: ThemeColors;
   onSave: (fields: { title?: string; project_id: string | null; phase_id: string | null; task_ids: string[] }) => void;
@@ -896,15 +911,30 @@ function ObjectiveEditor(props: {
   const validPhase = projectPhases.some((ph) => ph.id === phaseId) ? phaseId : null;
   const [picking, setPicking] = useState(false);
   const [search, setSearch] = useState('');
+  const [openGroups, setOpenGroups] = useState<string[]>([]);
 
   const workProjects = projects.filter((p) => !p.is_closed && p.kind !== 'personal');
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const q = search.trim().toLowerCase();
-  const candidates = tasks
-    .filter((t) => isOpen(t) && !isMeeting(t) && !taskIds.includes(t.id))
-    .filter((t) => (projectId ? t.project_id === projectId : workProjects.some((p) => p.id === t.project_id)))
-    .filter((t) => !q || t.title.toLowerCase().includes(q))
-    .slice(0, 30);
+  const projName = (id: string) => projects.find((p) => p.id === id)?.name ?? '';
+  const phName = (id: string | null | undefined) => (id ? props.phases.find((ph) => ph.id === id)?.name ?? null : null);
+  const pickGroups = useMemo(
+    () =>
+      pickerGroups({
+        tasks,
+        projectId,
+        phaseId: validPhase,
+        planned: props.planned,
+        workProjectIds: new Set(workProjects.map((p) => p.id)),
+        projName,
+        phName,
+        query: q,
+        weekLabel: `📅 Week ${isoWeek(props.week)}`,
+      }),
+    [tasks, projectId, validPhase, props.planned, props.phases, projects, q, props.week] // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const toggle = (id: string) => setTaskIds(taskIds.includes(id) ? taskIds.filter((x) => x !== id) : [...taskIds, id]);
+  const today = toDateKey(new Date());
 
   return (
     <View style={styles.editor}>
@@ -961,24 +991,56 @@ function ObjectiveEditor(props: {
             style={styles.input}
             value={search}
             onChangeText={setSearch}
-            placeholder="Search open tasks"
+            placeholder="🔍 Task, project or phase"
             placeholderTextColor={c.textMuted}
+            autoFocus
           />
-          {candidates.map((t) => (
-            <Pressable key={t.id} style={styles.linkedRow} onPress={() => setTaskIds([...taskIds, t.id])}>
-              <Text style={styles.compareTitle} numberOfLines={1}>
-                + {t.title}
-              </Text>
-            </Pressable>
-          ))}
-          {candidates.length === 0 && <Text style={styles.meta}>No open tasks match.</Text>}
-          <Pressable hitSlop={6} onPress={() => setPicking(false)} style={{ marginTop: 6 }}>
-            <Text style={styles.link}>Done linking</Text>
+          {pickGroups.map((g) => {
+            const open = !!q || g.planned || openGroups.includes(g.key);
+            const shown = open ? g.tasks : g.tasks.slice(0, PICK_FOLD);
+            return (
+              <View key={g.key} style={{ marginTop: 10 }}>
+                <Text style={styles.pickGroup}>
+                  {g.label} <Text style={styles.meta}>{g.tasks.length}</Text>
+                </Text>
+                {shown.map((t) => {
+                  const on = taskIds.includes(t.id);
+                  const late = !!t.due_date && t.due_date < today;
+                  const sub = [projectId ? null : projName(t.project_id), phName(t.phase_id)].filter((x) => x && x !== g.label).join(' · ');
+                  return (
+                    <Pressable key={t.id} style={[styles.pickRow, on && styles.pickRowOn]} onPress={() => toggle(t.id)}>
+                      <Text style={[styles.pickMark, on && { color: c.accent }]}>{on ? '✓' : '+'}</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.compareTitle} numberOfLines={2}>
+                          {t.title}
+                        </Text>
+                        {(!!sub || !!t.due_date) && (
+                          <Text style={styles.meta} numberOfLines={1}>
+                            {sub}
+                            {sub && t.due_date ? ' · ' : ''}
+                            {t.due_date ? <Text style={late ? { color: c.danger } : undefined}>{formatDateDMY(t.due_date)}</Text> : null}
+                          </Text>
+                        )}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+                {shown.length < g.tasks.length && (
+                  <Pressable hitSlop={6} onPress={() => setOpenGroups([...openGroups, g.key])} style={{ paddingVertical: 6 }}>
+                    <Text style={styles.link}>+{g.tasks.length - shown.length} more</Text>
+                  </Pressable>
+                )}
+              </View>
+            );
+          })}
+          {pickGroups.length === 0 && <Text style={[styles.meta, { marginTop: 8 }]}>No open tasks match.</Text>}
+          <Pressable style={[styles.primaryBtnSmall, { alignSelf: 'flex-start', marginTop: 10 }]} onPress={() => setPicking(false)}>
+            <Text style={styles.primaryText}>✓ Done</Text>
           </Pressable>
         </View>
       ) : (
         <Pressable hitSlop={6} onPress={() => setPicking(true)} style={{ marginTop: 6 }}>
-          <Text style={styles.link}>+ Link tasks</Text>
+          <Text style={styles.link}>🔗 Link tasks</Text>
         </Pressable>
       )}
       <View style={[styles.chips, { marginTop: 12 }]}>
@@ -1000,6 +1062,62 @@ function ObjectiveEditor(props: {
       </View>
     </View>
   );
+}
+
+/** Rows a picker group shows before "+N more". */
+const PICK_FOLD = 6;
+
+interface PickGroup {
+  key: string;
+  label: string;
+  /** The week's planned tasks: always shown unfolded. */
+  planned: boolean;
+  tasks: Task[];
+}
+
+/**
+ * Tasks the objective editor offers to link, grouped so the right one is quick
+ * to find: planned in the objective's week first, then the chosen phase, then
+ * by phase (project chosen) or by project (none chosen). Inside a group: late
+ * or soonest due first, then most recently touched. Linked tasks stay in the
+ * list (ticked) so a second tap unlinks. Others' tasks are left out.
+ */
+function pickerGroups(input: {
+  tasks: Task[];
+  projectId: string | null;
+  phaseId: string | null;
+  planned: Set<string>;
+  workProjectIds: Set<string>;
+  projName: (id: string) => string;
+  phName: (id: string | null | undefined) => string | null;
+  query: string;
+  weekLabel: string;
+}): PickGroup[] {
+  const { projectId, phaseId, planned, query } = input;
+  const pool = input.tasks
+    .filter((t) => isOpen(t) && !isMeeting(t) && !t.assignee)
+    .filter((t) => (projectId ? t.project_id === projectId : input.workProjectIds.has(t.project_id)))
+    .filter((t) => {
+      if (!query) return true;
+      return [t.title, input.projName(t.project_id), input.phName(t.phase_id) ?? ''].some((s) => s.toLowerCase().includes(query));
+    })
+    .sort((a, b) => {
+      const da = a.due_date ?? '9999', dbb = b.due_date ?? '9999';
+      if (da !== dbb) return da < dbb ? -1 : 1;
+      return a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0;
+    });
+  const groups = new Map<string, PickGroup>();
+  const add = (key: string, label: string, t: Task, isPlanned = false) => {
+    if (!groups.has(key)) groups.set(key, { key, label, planned: isPlanned, tasks: [] });
+    groups.get(key)!.tasks.push(t);
+  };
+  for (const t of pool) {
+    if (planned.has(t.id)) add('planned', input.weekLabel, t, true);
+    else if (projectId) add(`ph:${t.phase_id ?? ''}`, input.phName(t.phase_id) ?? input.projName(t.project_id), t);
+    else add(`pr:${t.project_id}`, input.projName(t.project_id), t);
+  }
+  const rank = (g: PickGroup) => (g.planned ? 0 : phaseId && g.key === `ph:${phaseId}` ? 1 : g.key === 'ph:' ? 3 : 2);
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.tasks.length - a.tasks.length);
 }
 
 function createStyles(c: ThemeColors) {
@@ -1065,6 +1183,10 @@ function createStyles(c: ThemeColors) {
     fieldLabel: { fontSize: 12, fontWeight: '600', color: c.textSecondary, marginTop: 10 },
     editor: { padding: 12, marginVertical: 8, borderRadius: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     linkedRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 5 },
+    pickGroup: { fontSize: 13, fontWeight: '700', color: c.textSecondary, marginBottom: 2 },
+    pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8 },
+    pickRowOn: { backgroundColor: c.surfaceAlt },
+    pickMark: { width: 18, fontSize: 18, fontWeight: '700', color: c.textMuted, textAlign: 'center' },
     compareHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 },
     groupTitle: { fontSize: 14, fontWeight: '600', color: c.text },
     compareRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
