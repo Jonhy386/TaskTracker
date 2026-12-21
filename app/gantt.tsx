@@ -1,8 +1,9 @@
 // Gantt: every managed project's phases on one week-by-week chart.
-// A phase only has an end week (target_date, the Friday of its week), so its
-// bar starts the week after the previous phase at the same level ends; the
-// first phase at a level starts with its parent (top level: the week the phase
-// was created). Bars are coloured by deadline risk; top-level bars fill up to
+// A phase has an end week (target_date) and a start week (start_date). Without
+// a start, its bar starts the week after the previous phase at the same level
+// ends; the first phase at a level starts with its parent (top level: the week
+// the phase was created). Only unfinished phases and weeks from today on are
+// shown; unfinished phases whose end has passed are red (to replan). Bars are coloured by deadline risk; top-level bars fill up to
 // the client % (the one that gets paid). Tap a project to fold it, a phase to
 // open its sub-phases, the name to open the project's plan.
 import { useFocusEffect, useRouter } from 'expo-router';
@@ -60,6 +61,8 @@ interface Row {
 }
 
 /** First Monday of each phase's bar (see top of file). */
+const maxKey = (a: string, b: string) => (a > b ? a : b);
+
 function barStarts(phases: ProjectPhase[]): Map<string, string> {
   const out = new Map<string, string>();
   const kids = new Map<string | null, ProjectPhase[]>();
@@ -69,7 +72,7 @@ function barStarts(phases: ProjectPhase[]): Map<string, string> {
     for (const p of list) {
       const end = mondayOf(p.target_date);
       const before = list.filter((x) => x.target_date < p.target_date).pop();
-      let start = before ? addDays(mondayOf(before.target_date), 7) : parentStart ?? mondayOf((p.created_at || p.target_date).slice(0, 10));
+      let start = p.start_date ? mondayOf(p.start_date) : before ? addDays(mondayOf(before.target_date), 7) : parentStart ?? mondayOf((p.created_at || p.target_date).slice(0, 10));
       if (start > end) start = end;
       out.set(p.id, start);
       walk(p.id, start);
@@ -99,7 +102,6 @@ export default function GanttScreen() {
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
-  const [hideDone, setHideDone] = useState(false);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -138,7 +140,7 @@ export default function GanttScreen() {
     if (folded.has(project.id)) continue;
     const add = (parentId: string | null, depth: number) => {
       const list = own
-        .filter((p) => p.parent_id === parentId && (!hideDone || !p.done))
+        .filter((p) => p.parent_id === parentId && !p.done)
         .sort((a, b) => a.target_date.localeCompare(b.target_date) || a.name.localeCompare(b.name));
       for (const ph of list) {
         const hasSubs = own.some((x) => x.parent_id === ph.id);
@@ -149,8 +151,9 @@ export default function GanttScreen() {
           project,
           phase: ph,
           status: statuses.get(ph.id),
-          startMon: starts.get(ph.id) ?? mondayOf(ph.target_date),
-          endMon: mondayOf(ph.target_date),
+          // nothing before this week is drawn; a late phase sits on this week, in red
+          startMon: maxKey(starts.get(ph.id) ?? mondayOf(ph.target_date), thisMon),
+          endMon: maxKey(mondayOf(ph.target_date), thisMon),
           hasSubs,
           pct: depth === 0 && ph.weight !== 0 ? ph.client_pct : null,
         });
@@ -162,9 +165,8 @@ export default function GanttScreen() {
 
   // Weeks shown: two before the earliest bar (or this week) to two after the last.
   const phaseRows = rows.filter((r) => r.kind === 'phase');
-  let first = phaseRows.reduce((m, r) => (r.startMon! < m ? r.startMon! : m), thisMon);
+  const first = thisMon;
   let last = phaseRows.reduce((m, r) => (r.endMon! > m ? r.endMon! : m), addDays(thisMon, 28));
-  first = addDays(first, -14);
   last = addDays(last, 14);
   const nWeeks = weeksBetween(first, last) + 1;
   const weeks = Array.from({ length: nWeeks }, (_, i) => addDays(first, i * 7));
@@ -206,16 +208,13 @@ export default function GanttScreen() {
     <View style={styles.container}>
       <View style={styles.topBar}>
         <View style={styles.legend}>
-          {(['ok', 'tight', 'at_risk', 'done'] as PhaseRiskLevel[]).map((l) => (
+          {(['ok', 'tight', 'at_risk'] as PhaseRiskLevel[]).map((l) => (
             <View key={l} style={styles.legendItem}>
               <View style={[styles.legendDot, { backgroundColor: LEVEL_COLOR[l] }]} />
-              <Text style={styles.legendText}>{l === 'ok' ? 'On track' : l === 'tight' ? 'Tight' : l === 'at_risk' ? 'At risk / late' : 'Done'}</Text>
+              <Text style={styles.legendText}>{l === 'ok' ? 'On track' : l === 'tight' ? 'Tight' : 'At risk / late: replan'}</Text>
             </View>
           ))}
         </View>
-        <Pressable style={[styles.chip, hideDone && styles.chipOn]} onPress={() => setHideDone(!hideDone)}>
-          <Text style={[styles.chipText, hideDone && styles.chipOnText]}>Hide done</Text>
-        </Pressable>
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 48 }}>
