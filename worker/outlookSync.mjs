@@ -138,6 +138,17 @@ function* occurrences(master, last) {
   }
 }
 
+/** Whole days marked "Out of office" in Outlook (holidays): a Set of 'YYYY-MM-DD'. */
+export function awayDays(events) {
+  const away = new Set();
+  for (const e of events) {
+    if (e.busy !== 'OOF' || !(e.start.allDay || e.allDayFlag) || e.recurrenceId) continue;
+    const endNum = e.end ? dayNum(e.end.date) : dayNum(e.start.date) + 1; // DTEND of an all-day event is the day after
+    for (let n = dayNum(e.start.date); n < endNum && n < dayNum(e.start.date) + 60; n++) away.add(dateOf(n));
+  }
+  return away;
+}
+
 /**
  * Meetings wanted in the window [from, to] (both 'YYYY-MM-DD'): Map key -> {title, date, start_time, end_time}.
  * key = feed UID + the occurrence's ORIGINAL date, so a moved occurrence keeps its identity.
@@ -165,13 +176,7 @@ export function wantedMeetings(events, from, to) {
   }
   for (const o of overrides) slots.push({ uid: o.uid, origDate: toHome(o.recurrenceId).date, ev: o, start: o.start, end: o.end });
 
-  // Days he marked "Out of office" for the whole day (holiday): meetings repeating through them don't happen.
-  const away = new Set();
-  for (const e of events) {
-    if (e.busy !== 'OOF' || !(e.start.allDay || e.allDayFlag) || e.recurrenceId) continue;
-    const endNum = e.end ? dayNum(e.end.date) : dayNum(e.start.date) + 1;
-    for (let n = dayNum(e.start.date); n < endNum && n < dayNum(e.start.date) + 60; n++) away.add(dateOf(n));
-  }
+  const away = awayDays(events); // holiday days: meetings repeating through them don't happen
 
   const wanted = new Map();
   for (const s of slots) {
@@ -311,6 +316,29 @@ export async function syncOutlook(env, { now = new Date(), log = console.log } =
       stats.cancelled++;
     }
   }
+  stats.daysOff = await syncDaysOff(db, uid, awayDays(events), today, to);
   log(`outlook sync: ${JSON.stringify(stats)} (${wanted.size} meetings in the next ${WINDOW_DAYS} days)`);
   return stats;
+}
+
+/**
+ * Holiday blocks from Outlook become days off in the app (user_settings.days_off).
+ * outlook_days_off remembers which ones came from Outlook, so a holiday removed there is taken off again
+ * while days João added by hand stay.
+ */
+async function syncDaysOff(db, uid, away, today, to) {
+  const [row] = await db.rest('GET', `user_settings?user_id=eq.${uid}&select=days_off,outlook_days_off`);
+  if (!row) return 0;
+  const mine = new Set(row.days_off ?? []);
+  const fromOutlook = new Set(row.outlook_days_off ?? []);
+  const want = [...away].filter((d) => d >= today && d <= to);
+  const next = new Set(mine);
+  for (const d of fromOutlook) if (d >= today && !away.has(d)) next.delete(d); // no longer a holiday in Outlook
+  for (const d of want) next.add(d);
+  const nextOutlook = new Set([...fromOutlook].filter((d) => d < today || away.has(d)));
+  for (const d of want) nextOutlook.add(d);
+  const same = (a, b) => a.size === b.size && [...a].every((x) => b.has(x));
+  if (same(next, mine) && same(nextOutlook, fromOutlook)) return 0;
+  await db.rest('PATCH', `user_settings?user_id=eq.${uid}`, { days_off: [...next].sort(), outlook_days_off: [...nextOutlook].sort(), updated_at: new Date().toISOString() });
+  return next.size - mine.size;
 }
