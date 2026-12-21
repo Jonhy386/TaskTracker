@@ -23,6 +23,8 @@ export interface ProjectPhase {
   name: string;
   /** 'YYYY-MM-DD' (required: a plan without dates is nothing). */
   target_date: string;
+  /** 'YYYY-MM-DD' first week of the phase (null = guessed from the phase before it). */
+  start_date: string | null;
   done: boolean;
   /** The phase this one sits inside (null = top-level phase of the project). Any depth. */
   parent_id: string | null;
@@ -89,7 +91,7 @@ function writeCache(list: ProjectPhase[]) {
 
 // ---------- phases ----------
 
-const COLUMNS = 'id, project_id, parent_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
+const COLUMNS = 'id, project_id, parent_id, name, target_date, start_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
 
 export const sortPhases = (list: ProjectPhase[]) =>
   [...list].sort(
@@ -118,6 +120,7 @@ export async function createPhase(
     project_id: fields.project_id,
     name: fields.name.trim(),
     target_date: fields.target_date,
+    start_date: null,
     parent_id: fields.parent_id ?? null,
     done: false,
     weight: null,
@@ -136,7 +139,7 @@ export async function createPhase(
 export async function updatePhase(
   userId: string,
   id: string,
-  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
+  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('project_phases')
@@ -144,6 +147,11 @@ export async function updatePhase(
     .eq('user_id', userId)
     .eq('id', id);
   if (error) throw error;
+  // The start is never after the end: moving the end earlier pulls the start back with it.
+  if (fields.target_date && fields.start_date === undefined) {
+    const { error: e2 } = await supabase.from('project_phases').update({ start_date: fields.target_date }).eq('user_id', userId).eq('id', id).gt('start_date', fields.target_date);
+    if (e2) throw e2;
+  }
 }
 
 /** Ids of a phase and every phase inside it, at any depth. */

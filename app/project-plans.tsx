@@ -765,7 +765,7 @@ function PhaseCard(props: {
   c: ThemeColors;
   onOpenTask: (id: string) => void;
   onNewTask: () => void;
-  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>) => void;
+  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>) => void;
   onLink: (taskId: string, link: boolean) => void;
   onToggleTask: (t: Task) => void;
   onDelete: () => void;
@@ -1016,6 +1016,11 @@ function PhaseCard(props: {
           )}
           <TextInput style={[styles.input, { marginTop: top ? 12 : 0 }]} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
           <View style={styles.actions}>
+            <Text style={styles.meta}>Starts</Text>
+            <WeekField value={phase.start_date ?? phase.target_date} onChange={(d) => d !== phase.start_date && props.onSave({ start_date: d > phase.target_date ? phase.target_date : d })} styles={styles} />
+          </View>
+          <View style={styles.actions}>
+            <Text style={styles.meta}>Ends</Text>
             <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} styles={styles} />
           </View>
           <View style={styles.actions}>

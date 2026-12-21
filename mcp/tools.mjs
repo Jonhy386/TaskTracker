@@ -1372,6 +1372,7 @@ export function registerTools(server, { rest, userId }) {
       parent_id: ph.parent_id ?? null,
       name: ph.name,
       target_date: ph.target_date,
+      start_date: ph.start_date ?? null,
       done: !!ph.done,
       weight: ph.weight == null ? null : Number(ph.weight),
       client_pct: ph.client_pct == null ? null : Number(ph.client_pct),
@@ -1451,12 +1452,13 @@ export function registerTools(server, { rest, userId }) {
         project: z.string().describe('Project id, name, alias or workspace folder'),
         name: z.string().min(1).max(120),
         target_date: dateSchema.describe('YYYY-MM-DD'),
+        start_date: dateSchema.optional().describe('First week of the phase, for the Gantt (any date in that week)'),
         task_ids: z.array(z.string()).optional().describe("Tasks of this project to link to the phase"),
         parent_id: z.string().optional().describe('Put this phase inside another phase of the same project (sub-phase, any depth); omit for a top-level phase'),
       },
       annotations: write,
     },
-    safe(async ({ project, name, target_date, task_ids, parent_id }) => {
+    safe(async ({ project, name, target_date, start_date, task_ids, parent_id }) => {
       const p = await resolveProject(project);
       if (parent_id && (await checkPhase(parent_id)).project_id !== p.id) throw new Error('The parent phase is in another project.');
       if (p.kind !== 'work') throw new Error(`${p.name} is a personal project; macro plans are for work projects.`);
@@ -1469,6 +1471,7 @@ export function registerTools(server, { rest, userId }) {
         project_id: p.id,
         name: name.trim(),
         target_date,
+        start_date: start_date ? (mondayOf(start_date) > target_date ? mondayOf(target_date) : mondayOf(start_date)) : null,
         parent_id: parent_id ?? null,
         done: false,
         sort: Date.now() % 1_000_000_000,
@@ -1505,6 +1508,7 @@ export function registerTools(server, { rest, userId }) {
         id: z.string(),
         name: z.string().min(1).max(120).optional(),
         target_date: dateSchema.optional(),
+        start_date: dateSchema.nullable().optional().describe('First week of the phase, for the Gantt (any date in that week); null = guessed from the phase before it'),
         done: z.boolean().optional().describe('Phase finished'),
         weight: z.number().min(0).max(100).nullable().optional().describe('% of the whole project this phase is worth; null = share what is left evenly'),
         client_pct: z.number().min(0).max(100).nullable().optional().describe("% done as the client sees it (the one that gets paid)"),
@@ -1514,11 +1518,16 @@ export function registerTools(server, { rest, userId }) {
       },
       annotations: write,
     },
-    safe(async ({ id, name, target_date, done, weight, client_pct, my_pct, add_task_ids, remove_task_ids }) => {
+    safe(async ({ id, name, target_date, start_date, done, weight, client_pct, my_pct, add_task_ids, remove_task_ids }) => {
       const ph = await checkPhase(id);
       const patch = {};
       if (name !== undefined) patch.name = name.trim();
       if (target_date !== undefined) patch.target_date = target_date;
+      // start snaps to Monday and is never after the end (a nearer end pulls it back)
+      const endKey = target_date ?? ph.target_date;
+      if (start_date !== undefined) patch.start_date = start_date === null ? null : mondayOf(start_date);
+      const startKey = patch.start_date !== undefined ? patch.start_date : ph.start_date;
+      if (startKey && startKey > endKey) patch.start_date = mondayOf(endKey);
       if (done !== undefined) patch.done = done;
       if (weight !== undefined) patch.weight = weight;
       if (client_pct !== undefined) patch.client_pct = client_pct;
