@@ -23,6 +23,8 @@ export interface ProjectPhase {
   name: string;
   /** 'YYYY-MM-DD' (required: a plan without dates is nothing). */
   target_date: string;
+  /** Monday of the week the phase starts (null = guessed, see phaseStarts). */
+  start_date: string | null;
   done: boolean;
   /** The phase this one sits inside (null = top-level phase of the project). Any depth. */
   parent_id: string | null;
@@ -68,7 +70,7 @@ function writeCache(list: ProjectPhase[]) {
 
 // ---------- phases ----------
 
-const COLUMNS = 'id, project_id, parent_id, name, target_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
+const COLUMNS = 'id, project_id, parent_id, name, target_date, start_date, done, weight, client_pct, my_pct, sort, created_by, created_at, updated_at';
 
 export const sortPhases = (list: ProjectPhase[]) =>
   [...list].sort(
@@ -77,11 +79,17 @@ export const sortPhases = (list: ProjectPhase[]) =>
 
 /** All phases (every project). Few rows, so one query serves every screen. */
 export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
-  const { data, error } = await supabase.from('project_phases').select(COLUMNS).eq('user_id', userId);
+  const fetchCols = async (cols: string) => {
+    const r = await supabase.from('project_phases').select(cols).eq('user_id', userId);
+    return { data: r.data as unknown as ProjectPhase[] | null, error: r.error };
+  };
+  let { data, error } = await fetchCols(COLUMNS);
+  // Column not migrated yet: load without it.
+  if (error) ({ data, error } = await fetchCols(COLUMNS.replace(' start_date,', '')));
   if (error || !data) return readCache() ?? [];
   const num = (v: unknown) => (v == null ? null : Number(v));
   const list = sortPhases(
-    (data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) }))
+    data.map((p) => ({ ...p, start_date: p.start_date ?? null, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) }))
   );
   writeCache(list);
   return list;
@@ -89,7 +97,7 @@ export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
 
 export async function createPhase(
   userId: string,
-  fields: { project_id: string; name: string; target_date: string; parent_id?: string | null }
+  fields: { project_id: string; name: string; target_date: string; start_date?: string | null; parent_id?: string | null }
 ): Promise<ProjectPhase> {
   const now = new Date().toISOString();
   const row: ProjectPhase = {
@@ -97,6 +105,7 @@ export async function createPhase(
     project_id: fields.project_id,
     name: fields.name.trim(),
     target_date: fields.target_date,
+    start_date: fields.start_date ?? null,
     parent_id: fields.parent_id ?? null,
     done: false,
     weight: null,
@@ -107,7 +116,9 @@ export async function createPhase(
     created_at: now,
     updated_at: now,
   };
-  const { error } = await supabase.from('project_phases').insert({ user_id: userId, ...row });
+  // start_date only when set, so inserts still work before the column exists.
+  const { start_date, ...rest } = row;
+  const { error } = await supabase.from('project_phases').insert({ user_id: userId, ...rest, ...(start_date ? { start_date } : {}) });
   if (error) throw error;
   return row;
 }
@@ -115,7 +126,7 @@ export async function createPhase(
 export async function updatePhase(
   userId: string,
   id: string,
-  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
+  fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>
 ): Promise<void> {
   const { error } = await supabase
     .from('project_phases')
@@ -123,6 +134,60 @@ export async function updatePhase(
     .eq('user_id', userId)
     .eq('id', id);
   if (error) throw error;
+}
+
+// ---------- start / end weeks ----------
+
+function shiftKey(key: string, n: number) {
+  const d = fromDateKey(key);
+  d.setDate(d.getDate() + n);
+  return toDateKey(d);
+}
+export function mondayOf(key: string) {
+  const d = fromDateKey(key);
+  return shiftKey(key, 1 - (d.getDay() === 0 ? 7 : d.getDay()));
+}
+export function fridayOf(key: string) {
+  return shiftKey(mondayOf(key), 4);
+}
+
+/**
+ * First Monday of each phase's bar. start_date when set; otherwise a guess: the
+ * week after the previous phase at the same level ends, or (first one) the
+ * parent's start / the week the phase was created.
+ */
+export function phaseStarts(phases: ProjectPhase[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const kids = new Map<string | null, ProjectPhase[]>();
+  for (const p of phases) kids.set(p.parent_id, [...(kids.get(p.parent_id) ?? []), p]);
+  const walk = (parentId: string | null, parentStart: string | null) => {
+    const list = [...(kids.get(parentId) ?? [])].sort((a, b) => a.target_date.localeCompare(b.target_date));
+    for (const p of list) {
+      const end = mondayOf(p.target_date);
+      const before = list.filter((x) => x.target_date < p.target_date).pop();
+      let start = p.start_date
+        ? mondayOf(p.start_date)
+        : before
+          ? shiftKey(mondayOf(before.target_date), 7)
+          : parentStart ?? mondayOf((p.created_at || p.target_date).slice(0, 10));
+      if (start > end) start = end;
+      out.set(p.id, start);
+      walk(p.id, start);
+    }
+  };
+  walk(null, null);
+  return out;
+}
+
+/** Fields to save for a new start week; pushes the end along if it would fall before the start. */
+export function startPatch(ph: ProjectPhase, anyDayInWeek: string): Partial<Pick<ProjectPhase, 'start_date' | 'target_date'>> {
+  const mon = mondayOf(anyDayInWeek);
+  return mondayOf(ph.target_date) < mon ? { start_date: mon, target_date: fridayOf(mon) } : { start_date: mon };
+}
+/** Fields to save for a new end week; pulls the start back if it would fall after the end. */
+export function endPatch(currentStart: string, anyDayInWeek: string): Partial<Pick<ProjectPhase, 'start_date' | 'target_date'>> {
+  const fri = fridayOf(anyDayInWeek);
+  return mondayOf(fri) < currentStart ? { target_date: fri, start_date: mondayOf(fri) } : { target_date: fri };
 }
 
 /** Ids of a phase and every phase inside it, at any depth. */

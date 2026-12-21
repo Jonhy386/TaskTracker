@@ -1,15 +1,14 @@
 // Gantt: every managed project's phases on one week-by-week chart.
-// A phase only has an end week (target_date, the Friday of its week), so its
-// bar starts the week after the previous phase at the same level ends; the
-// first phase at a level starts with its parent (top level: the week the phase
-// was created). Bars are coloured by deadline risk; top-level bars fill up to
+// Open phases only, from this week on. A bar runs from the phase's start week
+// (start_date) to its end week (target_date); with no start it's guessed (see
+// phaseStarts). Open phases whose end has passed are red with "replan". Bars are coloured by deadline risk; top-level bars fill up to
 // the client % (the one that gets paid). Tap a project to fold it, a phase to
 // open its sub-phases, the name to open the project's plan.
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { isManaged, loadPhases, phaseStatuses, projectProgress, type PhaseRiskLevel, type PhaseStatus, type ProjectPhase } from '../lib/projectPlan';
+import { isManaged, loadPhases, phaseStarts, phaseStatuses, projectProgress, type PhaseRiskLevel, type PhaseStatus, type ProjectPhase } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
 import { listProjects, listTasks } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
@@ -59,26 +58,6 @@ interface Row {
   pct?: number | null;
 }
 
-/** First Monday of each phase's bar (see top of file). */
-function barStarts(phases: ProjectPhase[]): Map<string, string> {
-  const out = new Map<string, string>();
-  const kids = new Map<string | null, ProjectPhase[]>();
-  for (const p of phases) kids.set(p.parent_id, [...(kids.get(p.parent_id) ?? []), p]);
-  const walk = (parentId: string | null, parentStart: string | null) => {
-    const list = [...(kids.get(parentId) ?? [])].sort((a, b) => a.target_date.localeCompare(b.target_date));
-    for (const p of list) {
-      const end = mondayOf(p.target_date);
-      const before = list.filter((x) => x.target_date < p.target_date).pop();
-      let start = before ? addDays(mondayOf(before.target_date), 7) : parentStart ?? mondayOf((p.created_at || p.target_date).slice(0, 10));
-      if (start > end) start = end;
-      out.set(p.id, start);
-      walk(p.id, start);
-    }
-  };
-  walk(null, null);
-  return out;
-}
-
 export default function GanttScreen() {
   const db = useSQLiteContext();
   const router = useRouter();
@@ -99,7 +78,6 @@ export default function GanttScreen() {
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
-  const [hideDone, setHideDone] = useState(false);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -127,7 +105,7 @@ export default function GanttScreen() {
   const today = toDateKey(new Date());
   const thisMon = mondayOf(today);
   const statuses = useMemo(() => phaseStatuses({ phases, tasks, projects, settings }), [phases, tasks, projects, settings]);
-  const starts = useMemo(() => barStarts(phases), [phases]);
+  const starts = useMemo(() => phaseStarts(phases), [phases]);
   const managed = projects.filter((p) => p.kind === 'work' && !p.is_closed && isManaged(p));
 
   const rows: Row[] = [];
@@ -138,10 +116,10 @@ export default function GanttScreen() {
     if (folded.has(project.id)) continue;
     const add = (parentId: string | null, depth: number) => {
       const list = own
-        .filter((p) => p.parent_id === parentId && (!hideDone || !p.done))
+        .filter((p) => p.parent_id === parentId && !p.done)
         .sort((a, b) => a.target_date.localeCompare(b.target_date) || a.name.localeCompare(b.name));
       for (const ph of list) {
-        const hasSubs = own.some((x) => x.parent_id === ph.id);
+        const hasSubs = own.some((x) => x.parent_id === ph.id && !x.done);
         rows.push({
           kind: 'phase',
           id: ph.id,
@@ -149,8 +127,9 @@ export default function GanttScreen() {
           project,
           phase: ph,
           status: statuses.get(ph.id),
-          startMon: starts.get(ph.id) ?? mondayOf(ph.target_date),
-          endMon: mondayOf(ph.target_date),
+          // Nothing before this week: clip; a late bar sits on this week.
+          startMon: [starts.get(ph.id) ?? mondayOf(ph.target_date), thisMon].sort().pop()!,
+          endMon: [mondayOf(ph.target_date), thisMon].sort().pop()!,
           hasSubs,
           pct: depth === 0 ? ph.client_pct : null,
         });
@@ -160,12 +139,10 @@ export default function GanttScreen() {
     add(null, 0);
   }
 
-  // Weeks shown: two before the earliest bar (or this week) to two after the last.
+  // Weeks shown: this week to two after the last bar.
   const phaseRows = rows.filter((r) => r.kind === 'phase');
-  let first = phaseRows.reduce((m, r) => (r.startMon! < m ? r.startMon! : m), thisMon);
-  let last = phaseRows.reduce((m, r) => (r.endMon! > m ? r.endMon! : m), addDays(thisMon, 28));
-  first = addDays(first, -14);
-  last = addDays(last, 14);
+  const first = thisMon;
+  const last = addDays(phaseRows.reduce((m, r) => (r.endMon! > m ? r.endMon! : m), addDays(thisMon, 28)), 14);
   const nWeeks = weeksBetween(first, last) + 1;
   const weeks = Array.from({ length: nWeeks }, (_, i) => addDays(first, i * 7));
   const todayX = weeksBetween(first, thisMon) * WEEK_W + ((fromDateKey(today).getDay() + 6) % 7) * (WEEK_W / 7);
@@ -206,16 +183,13 @@ export default function GanttScreen() {
     <View style={styles.container}>
       <View style={styles.topBar}>
         <View style={styles.legend}>
-          {(['ok', 'tight', 'at_risk', 'done'] as PhaseRiskLevel[]).map((l) => (
+          {(['ok', 'tight', 'at_risk'] as PhaseRiskLevel[]).map((l) => (
             <View key={l} style={styles.legendItem}>
               <View style={[styles.legendDot, { backgroundColor: LEVEL_COLOR[l] }]} />
               <Text style={styles.legendText}>{l === 'ok' ? 'On track' : l === 'tight' ? 'Tight' : l === 'at_risk' ? 'At risk / late' : 'Done'}</Text>
             </View>
           ))}
         </View>
-        <Pressable style={[styles.chip, hideDone && styles.chipOn]} onPress={() => setHideDone(!hideDone)}>
-          <Text style={[styles.chipText, hideDone && styles.chipOnText]}>Hide done</Text>
-        </Pressable>
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 48 }}>
@@ -240,7 +214,7 @@ export default function GanttScreen() {
                   onPress={() => r.hasSubs && toggle(openIds, setOpenIds, r.id)}
                 >
                   <Text style={styles.fold}>{r.hasSubs ? (openIds.has(r.id) ? '▾' : '▸') : ' '}</Text>
-                  <Text style={[r.depth === 0 ? styles.phaseText : styles.subText, r.phase!.done && styles.doneText]} numberOfLines={1}>
+                  <Text style={[r.depth === 0 ? styles.phaseText : styles.subText, r.status?.level === 'overdue' && styles.lateText]} numberOfLines={1}>
                     {r.phase!.name}
                   </Text>
                 </Pressable>
@@ -254,10 +228,9 @@ export default function GanttScreen() {
             ref={chartRef}
             style={{ flex: 1, overflow: 'hidden' }}
             onContentSizeChange={() => {
-              // Open on this week (one week of the past still visible).
               if (scrolled.current) return;
               scrolled.current = true;
-              chartRef.current?.scrollTo({ x: Math.max(0, todayX - 1.5 * WEEK_W), animated: false });
+              chartRef.current?.scrollTo({ x: 0, animated: false });
             }}
           >
             <View style={{ width: nWeeks * WEEK_W }}>
@@ -290,7 +263,8 @@ export default function GanttScreen() {
                     <View style={[styles.bar, { left: x, width: w, height: h, borderRadius: h / 2, backgroundColor: color + '33', borderColor: color }]}>
                       <View style={{ width: `${Math.min(100, Math.max(0, fill * 100))}%`, height: '100%', backgroundColor: color, borderRadius: h / 2 }} />
                     </View>
-                    {r.depth === 0 && r.pct != null && !r.phase!.done && <Text style={[styles.barPct, { left: x + w + 6, color }]}>{Math.round(r.pct)}%</Text>}
+                    {r.depth === 0 && r.pct != null && <Text style={[styles.barPct, { left: x + w + 6, color }]}>{Math.round(r.pct)}%</Text>}
+                    {level === 'overdue' && <Text style={[styles.barPct, { left: x + w + 6 + (r.depth === 0 && r.pct != null ? 40 : 0), color: '#DC2626' }]}>↻ replan</Text>}
                   </View>
                 );
               })}
@@ -338,6 +312,7 @@ function createStyles(c: ThemeColors) {
 
     phaseName: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingRight: 8 },
     phaseText: { flex: 1, fontSize: 13, fontWeight: '600', color: c.text },
+    lateText: { color: '#DC2626' },
     subText: { flex: 1, fontSize: 12, color: c.textMuted },
     doneText: { color: c.textMuted, textDecorationLine: 'line-through' },
 

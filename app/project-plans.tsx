@@ -13,7 +13,11 @@ import {
   createPhase,
   deletePhase,
   isManaged,
+  endPatch,
   loadPhases,
+  mondayOf,
+  phaseStarts,
+  startPatch,
   nextActionCandidates,
   nextActionProblem,
   phaseStatuses,
@@ -258,6 +262,7 @@ export default function ProjectPlansScreen() {
   const hoursLeft = openStatuses.reduce((n, s) => n + s.remaining, 0);
   const progress = projectProgress(projectPhases);
   const weights = phaseWeights(projectPhases);
+  const starts = phaseStarts(projectPhases);
 
   // One phase card, with its sub-phases nested inside (any depth).
   // Mine and someone else's, for "waits for" labels and lock state.
@@ -270,6 +275,7 @@ export default function ProjectPlansScreen() {
         key={id}
         s={s}
         depth={depth}
+        start={starts.get(s.phase.id) ?? s.phase.target_date}
         parentDate={s.phase.parent_id ? phases.find((x) => x.id === s.phase.parent_id)?.target_date : undefined}
         subs={subs}
         weight={weights.get(id) ?? 0}
@@ -747,6 +753,8 @@ function PhaseCard(props: {
   /** 0 = top-level phase; deeper = sub-phase (no weight or %s). */
   depth: number;
   parentDate?: string;
+  /** Monday of the week the phase starts (set or guessed). */
+  start: string;
   subs: PhaseStatus[];
   children?: ReactNode;
   onAddSub: (name: string, date: string) => void;
@@ -764,7 +772,7 @@ function PhaseCard(props: {
   c: ThemeColors;
   onOpenTask: (id: string) => void;
   onNewTask: () => void;
-  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>) => void;
+  onSave: (fields: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct' | 'parent_id'>>) => void;
   onLink: (taskId: string, link: boolean) => void;
   onToggleTask: (t: Task) => void;
   onDelete: () => void;
@@ -1015,7 +1023,9 @@ function PhaseCard(props: {
           )}
           <TextInput style={[styles.input, { marginTop: top ? 12 : 0 }]} value={name} onChangeText={setName} onBlur={saveName} onSubmitEditing={saveName} placeholderTextColor={c.textMuted} />
           <View style={styles.actions}>
-            <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave({ target_date: d })} styles={styles} />
+            <WeekField value={props.start} onChange={(d) => props.onSave(startPatch(phase, d))} styles={styles} />
+            <Text style={styles.meta}>→</Text>
+            <WeekField value={phase.target_date} onChange={(d) => d !== phase.target_date && props.onSave(endPatch(props.start, d))} styles={styles} />
           </View>
           <View style={styles.actions}>
             <Pressable style={styles.chip} onPress={finishOrReopen}>

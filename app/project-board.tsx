@@ -17,7 +17,10 @@ import {
   createPhase,
   deletePhase,
   isManaged,
+  endPatch,
   loadPhases,
+  phaseStarts,
+  startPatch,
   phaseStatuses,
   phaseWeights,
   projectProgress,
@@ -163,6 +166,7 @@ export default function ProjectBoardScreen() {
   const kids = (id: string | null) => own.filter((p) => p.parent_id === id).sort(byDate);
   const top = kids(null);
   const weights = phaseWeights(own);
+  const starts = phaseStarts(own);
   const weightTotal = top.reduce((n, p) => n + (p.weight ?? 0), 0);
   const prog = projectProgress(own);
   const st = (id: string): PhaseStatus | undefined => statuses.get(id);
@@ -328,6 +332,7 @@ export default function ProjectBoardScreen() {
         depth={depth}
         level={ph.done ? 'done' : st(ph.id)?.level ?? 'no_tasks'}
         weightHint={weights.get(ph.id) ?? 0}
+        start={starts.get(ph.id) ?? ph.target_date}
         styles={styles}
         c={c}
         narrow={width < 700}
@@ -408,7 +413,8 @@ export default function ProjectBoardScreen() {
         <View style={styles.outline}>
           {width >= 700 && <View style={styles.outlineHead}>
             <Text style={[styles.colHead, { flex: 1 }]}>Phase</Text>
-            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Week</Text>
+            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Start</Text>
+            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>End</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Weight</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Client</Text>
             <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>You</Text>
@@ -442,12 +448,13 @@ function BuildRow(props: {
   depth: number;
   level: PhaseRiskLevel;
   weightHint: number;
+  start: string;
   styles: Styles;
   c: ThemeColors;
   narrow: boolean;
   taskCount: number;
   onTasks: () => void;
-  onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
+  onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'start_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
   onAddSub: () => void;
   onDelete: () => void;
 }) {
@@ -458,7 +465,8 @@ function BuildRow(props: {
   const saveName = () => {
     if (name.trim() && name.trim() !== ph.name) props.onSave({ name: name.trim() });
   };
-  const shift = (weeks: number) => props.onSave({ target_date: fridayOf(addDays(ph.target_date, weeks * 7)) });
+  const shift = (weeks: number) => props.onSave(endPatch(props.start, addDays(ph.target_date, weeks * 7)));
+  const shiftStart = (weeks: number) => props.onSave(startPatch(ph, addDays(props.start, weeks * 7)));
   const nameCell = (
       <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', paddingLeft: props.depth * (props.narrow ? 12 : 18), gap: 6 }}>
         <View style={[styles.dot, { backgroundColor: LEVEL[props.level].color }]} />
@@ -470,6 +478,19 @@ function BuildRow(props: {
           onSubmitEditing={saveName}
           selectTextOnFocus
         />
+      </View>
+  );
+  const startCell = (
+      <View style={styles.weekBox}>
+        <Pressable hitSlop={6} onPress={() => shiftStart(-1)}>
+          <Text style={styles.arrow}>‹</Text>
+        </Pressable>
+        <Text style={styles.weekText}>
+          W{isoWeek(props.start)} <Text style={styles.meta}>{dateTag(props.start)}</Text>
+        </Text>
+        <Pressable hitSlop={6} onPress={() => shiftStart(1)}>
+          <Text style={styles.arrow}>›</Text>
+        </Pressable>
       </View>
   );
   const weekCell = (
@@ -514,7 +535,11 @@ function BuildRow(props: {
           {actions}
         </View>
         <View style={[styles.narrowLine, { paddingLeft: props.depth * 12 + 14 }]}>
-          {weekCell}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            {startCell}
+            <Text style={styles.meta}>→</Text>
+            {weekCell}
+          </View>
           {top && (
             <View style={styles.narrowPcts}>
               <Labeled styles={styles} label="weight">{weight}</Labeled>
@@ -530,6 +555,7 @@ function BuildRow(props: {
   return (
     <View style={[styles.buildRow, top && styles.buildRowTop]}>
       {nameCell}
+      {startCell}
       {weekCell}
       {top ? (
         <>
@@ -648,7 +674,7 @@ function createStyles(c: ThemeColors) {
     buildRowTop: { backgroundColor: c.background },
     doneToggle: { paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
     buildRowNarrow: { gap: 4, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
-    narrowLine: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 8 },
+    narrowLine: { flexWrap: 'wrap', flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 8 },
     narrowPcts: { flexDirection: 'row', gap: 6 },
     pctLabel: { fontSize: 10, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
     nameInput: { flex: 1, minWidth: 0, fontSize: 14, color: c.text, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 6 },
