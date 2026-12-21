@@ -4,6 +4,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Suspense, useEffect } from 'react';
 import { type ReactNode } from 'react';
 import { ActivityIndicator, Platform, View, useWindowDimensions } from 'react-native';
+import { DesktopBack } from '../components/DesktopBack';
 import { DesktopSidebar } from '../components/DesktopSidebar';
 import { useAutoZoom, useIsDesktop } from '../lib/useDesktop';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -89,6 +90,7 @@ export default function RootLayout() {
           }
           screenOptions={{
             headerBackTitle: 'Back',
+            ...(isDesktop ? { headerLeft: () => <DesktopBack /> } : {}),
             headerStyle: { backgroundColor: c.background },
             headerTintColor: c.text,
             headerShadowVisible: false,
