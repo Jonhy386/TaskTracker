@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { DesktopBack } from '../../components/DesktopBack';
 import { useThemeColors } from '../../lib/theme';
 import { useIsDesktop } from '../../lib/useDesktop';
 
@@ -19,6 +20,7 @@ export default function TabsLayout() {
         headerStyle: { backgroundColor: c.background },
         headerTintColor: c.text,
         headerShadowVisible: false,
+        ...(isDesktop ? { headerLeft: () => <DesktopBack /> } : {}),
         headerTitleStyle: { fontWeight: '700' },
         sceneStyle: { backgroundColor: c.background },
         tabBarStyle: isDesktop ? { display: 'none' } : {
