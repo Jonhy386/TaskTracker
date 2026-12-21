@@ -38,6 +38,27 @@ export interface ProjectPhase {
   updated_at: string;
 }
 
+// ---------- automatic "Project management" phase ----------
+// Every managed project has a top-level phase with this name and weight 0 (made by
+// a database trigger, see supabase/migrations/2026-12-pm-phase.sql). Meetings,
+// admin and status reports go in it. It never counts toward the project %.
+export const PM_PHASE_NAME = 'Project management';
+/** true: its end follows the project's last phase (ongoing work, never late). false: it keeps its own date. */
+export const PM_PHASE_SPANS_PROJECT = true;
+
+export const isPmPhase = (p: Pick<ProjectPhase, 'name' | 'parent_id'>) =>
+  !p.parent_id && p.name.trim().toLowerCase() === PM_PHASE_NAME.toLowerCase();
+
+/** With PM_PHASE_SPANS_PROJECT, moves each PM phase's date to its project's last other phase. */
+export function applyPmPhaseSpan(list: ProjectPhase[]): ProjectPhase[] {
+  if (!PM_PHASE_SPANS_PROJECT) return list;
+  return list.map((p) => {
+    if (!isPmPhase(p)) return p;
+    const last = list.filter((x) => x.project_id === p.project_id && x.id !== p.id).reduce((m, x) => (x.target_date > m ? x.target_date : m), '');
+    return last && last > p.target_date ? { ...p, target_date: last } : p;
+  });
+}
+
 export const isManaged = (p: Pick<Project, 'managed' | 'is_closed'> | null | undefined) => !!p?.managed && !p?.is_closed;
 
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
@@ -81,7 +102,7 @@ export async function loadPhases(userId: string): Promise<ProjectPhase[]> {
   if (error || !data) return readCache() ?? [];
   const num = (v: unknown) => (v == null ? null : Number(v));
   const list = sortPhases(
-    (data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) }))
+    applyPmPhaseSpan((data as ProjectPhase[]).map((p) => ({ ...p, done: !!p.done, weight: num(p.weight), client_pct: num(p.client_pct), my_pct: num(p.my_pct) })))
   );
   writeCache(list);
   return list;
@@ -281,6 +302,8 @@ export function phaseStatuses(opts: {
     committed = round(committed);
     let level: PhaseRiskLevel;
     if (phase.done) level = 'done';
+    else if (isPmPhase(phase) && PM_PHASE_SPANS_PROJECT) level = 'ok'; // ongoing: never late, never "no tasks"
+    else if (phase.weight === 0 && (phase.target_date < today || linked.length === 0)) level = 'ok';
     else if (phase.target_date < today) level = 'overdue';
     else if (linked.length === 0) level = 'no_tasks';
     else if (remaining > capacity) level = 'at_risk';
