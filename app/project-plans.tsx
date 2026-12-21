@@ -13,6 +13,7 @@ import {
   createPhase,
   deletePhase,
   isManaged,
+  isPmPhase,
   loadPhases,
   nextActionCandidates,
   nextActionProblem,
@@ -836,12 +837,12 @@ function PhaseCard(props: {
           <View style={{ flex: 1 }} />
           {top ? (
             <View style={styles.weightPill}>
-              <Text style={styles.weightPillText}>{pctText(props.weight)} of project</Text>
+              <Text style={styles.weightPillText}>{phase.weight === 0 ? 'ongoing · not in %' : `${pctText(props.weight)} of project`}</Text>
             </View>
           ) : null}
         </View>
         )}
-        {top ? (
+        {top && phase.weight === 0 ? null : top ? (
           <View style={styles.pctRow}>
             <View style={{ flex: 1 }}>
               <DualBar styles={styles} client={phase.client_pct ?? 0} mine={phase.my_pct ?? 0} color={phase.done ? c.textMuted : lv.color} />
@@ -1021,9 +1022,11 @@ function PhaseCard(props: {
             <Pressable style={styles.chip} onPress={finishOrReopen}>
               <Text style={styles.chipText}>{phase.done ? '↩ Reopen phase' : '🏁 Finish phase'}</Text>
             </Pressable>
-            <Pressable style={styles.chip} onPress={props.onDelete} accessibilityLabel="Delete phase">
-              <Text style={[styles.chipText, { color: c.danger }]}>🗑</Text>
-            </Pressable>
+            {!isPmPhase(phase) && (
+              <Pressable style={styles.chip} onPress={props.onDelete} accessibilityLabel="Delete phase">
+                <Text style={[styles.chipText, { color: c.danger }]}>🗑</Text>
+              </Pressable>
+            )}
           </View>
           </>
           )}

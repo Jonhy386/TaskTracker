@@ -252,9 +252,31 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 
+// Small Supabase REST helper (service key). Kept here on purpose: importing the connector code into this
+// module broke the Worker upload (error 10021).
 async function openDb(env) {
-  const { createDb } = await import('../mcp/tools.mjs'); // loaded only when needed (keeps the parser dependency-free)
-  return createDb({ url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY, userId: env.TASKTRACKER_USER_ID });
+  const headers = { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, 'Content-Type': 'application/json' };
+  async function rest(method, pathAndQuery, body) {
+    const res = await fetch(`${env.SUPABASE_URL}/rest/v1/${pathAndQuery}`, {
+      method,
+      headers: { ...headers, Prefer: 'return=representation' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!res.ok) throw new Error(`Supabase ${method} ${pathAndQuery.split('?')[0]} failed (${res.status}): ${data?.message ?? text}`);
+    return data;
+  }
+  let cached = env.TASKTRACKER_USER_ID || null;
+  async function userId() {
+    if (cached) return cached;
+    const res = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users`, { headers });
+    const users = (await res.json()).users ?? [];
+    if (users.length !== 1) throw new Error(`Expected exactly 1 TaskTracker user, found ${users.length}`);
+    cached = users[0].id;
+    return cached;
+  }
+  return { rest, userId };
 }
 
 async function loadEvents(env) {

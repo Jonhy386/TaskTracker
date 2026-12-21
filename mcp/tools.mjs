@@ -1326,7 +1326,19 @@ export function registerTools(server, { rest, userId }) {
       rest('GET', `tasks?user_id=eq.${uid}&status=neq.cancelled&select=id,title,project_id,status,task_type,repeat_days,due_date,start_time,end_time,moved_dates,estimate_hours,revised_estimate_hours,total_time_seconds,waiting_on,waiting_until,phase_id,assignee,waits_for`),
       workSettings(),
     ]);
-    return { projects, phases, tasks, settings };
+    return { projects, phases: applyPmSpan(phases), tasks, settings };
+  }
+
+  // Same as isPmPhase / applyPmPhaseSpan in lib/projectPlan.ts (flip PM_SPANS_PROJECT to give it its own date).
+  const PM_SPANS_PROJECT = true;
+  const isPmPhase = (p) => !p.parent_id && String(p.name).trim().toLowerCase() === 'project management';
+  function applyPmSpan(list) {
+    if (!PM_SPANS_PROJECT) return list;
+    return list.map((p) => {
+      if (!isPmPhase(p)) return p;
+      const last = list.filter((x) => x.project_id === p.project_id && x.id !== p.id).reduce((m, x) => (x.target_date > m ? x.target_date : m), '');
+      return last && last > p.target_date ? { ...p, target_date: last } : p;
+    });
   }
 
   // Same as phaseStatuses in lib/projectPlan.ts.
@@ -1354,7 +1366,7 @@ export function registerTools(server, { rest, userId }) {
       if (by && by <= ph.target_date) committed += hoursLeftOf(t) ?? 0;
     }
     committed = round2(committed);
-    const level = ph.done ? 'done' : ph.target_date < today ? 'overdue' : linked.length === 0 ? 'no_tasks' : remaining > capacity ? 'at_risk' : committed > capacity ? 'tight' : 'ok';
+    const level = ph.done ? 'done' : (isPmPhase(ph) && PM_SPANS_PROJECT) || (Number(ph.weight) === 0 && ph.weight != null && (ph.target_date < today || linked.length === 0)) ? 'ok' : ph.target_date < today ? 'overdue' : linked.length === 0 ? 'no_tasks' : remaining > capacity ? 'at_risk' : committed > capacity ? 'tight' : 'ok';
     return {
       id: ph.id,
       parent_id: ph.parent_id ?? null,

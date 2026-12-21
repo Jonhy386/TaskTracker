@@ -17,6 +17,7 @@ import {
   createPhase,
   deletePhase,
   isManaged,
+  isPmPhase,
   loadPhases,
   phaseStatuses,
   phaseWeights,
@@ -167,7 +168,7 @@ export default function ProjectBoardScreen() {
   const prog = projectProgress(own);
   const st = (id: string): PhaseStatus | undefined => statuses.get(id);
   const counts = { ok: 0, tight: 0, risk: 0, done: 0 };
-  for (const p of top) {
+  for (const p of top.filter((x) => x.weight !== 0)) {
     const l = p.done ? 'done' : st(p.id)?.level ?? 'no_tasks';
     if (l === 'done') counts.done++;
     else if (l === 'tight') counts.tight++;
@@ -244,9 +245,9 @@ export default function ProjectBoardScreen() {
         </View>
         <Text style={styles.meta}>
           W{isoWeek(ph.target_date)} · {dateTag(ph.target_date)}
-          {!ph.done ? ` · ${whenText(today, ph.target_date)}` : ''} · {Math.round(weights.get(ph.id) ?? 0)}% of project
+          {!ph.done ? ` · ${whenText(today, ph.target_date)}` : ''} · {ph.weight === 0 ? 'ongoing · not in project %' : `${Math.round(weights.get(ph.id) ?? 0)}% of project`}
         </Text>
-        <View style={styles.pctRow}>
+        {ph.weight !== 0 && <View style={styles.pctRow}>
           <Text style={[styles.bigPct, { color: ph.done ? c.textMuted : c.text }]}>{ph.client_pct == null ? '–' : `${Math.round(client)}%`}</Text>
           <View style={{ flex: 1, gap: 4 }}>
             <View style={styles.bar}>
@@ -257,7 +258,7 @@ export default function ProjectBoardScreen() {
             </View>
             <Text style={styles.meta}>client · you {ph.my_pct == null ? '–' : `${Math.round(mine)}%`}</Text>
           </View>
-        </View>
+        </View>}
         {s && !ph.done && s.total > 0 && (
           <Text style={[styles.meta, s.remaining > s.capacity && { color: c.danger, fontWeight: '700' }]}>
             ⏱ {fmtH(s.remaining)} left · {fmtH(s.capacity)} free · {s.done}/{s.total} tasks
@@ -496,9 +497,11 @@ function BuildRow(props: {
         <Pressable hitSlop={6} onPress={() => props.onSave({ done: !ph.done })} accessibilityLabel={ph.done ? 'Reopen phase' : 'Finish phase'}>
           <Text style={styles.act}>{ph.done ? '↩' : '🏁'}</Text>
         </Pressable>
-        <Pressable hitSlop={6} onPress={props.onDelete} accessibilityLabel="Delete phase">
-          <Text style={[styles.act, { color: c.danger }]}>🗑</Text>
-        </Pressable>
+        {!isPmPhase(ph) && (
+          <Pressable hitSlop={6} onPress={props.onDelete} accessibilityLabel="Delete phase">
+            <Text style={[styles.act, { color: c.danger }]}>🗑</Text>
+          </Pressable>
+        )}
       </View>
   );
   const weight = <Pct styles={styles} c={c} value={ph.weight} placeholder={String(Math.round(props.weightHint))} onSave={(v) => props.onSave({ weight: v })} />;

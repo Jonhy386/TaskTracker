@@ -152,7 +152,7 @@ export default function GanttScreen() {
           startMon: starts.get(ph.id) ?? mondayOf(ph.target_date),
           endMon: mondayOf(ph.target_date),
           hasSubs,
-          pct: depth === 0 ? ph.client_pct : null,
+          pct: depth === 0 && ph.weight !== 0 ? ph.client_pct : null,
         });
         if (hasSubs && openIds.has(ph.id)) add(ph.id, depth + 1);
       }
