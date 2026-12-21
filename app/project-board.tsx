@@ -106,6 +106,7 @@ export default function ProjectBoardScreen() {
   const [selectedId, setSelectedId] = useState<string | null>(readSelected());
   const [mode, setMode] = useState<'review' | 'build'>('review');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [showDone, setShowDone] = useState(false);
 
   const reload = useCallback(async () => {
     if (!userId) return;
@@ -309,8 +310,11 @@ export default function ProjectBoardScreen() {
   };
 
   // ---------- build: the plan as an editable outline ----------
+  // Finished phases (and what's inside them) stay hidden unless asked for.
+  const countDone = (parentId: string | null): number =>
+    kids(parentId).reduce((n, ph) => n + (ph.done ? 1 : countDone(ph.id)), 0);
   const buildRows = (parentId: string | null, depth: number): ReactNode[] =>
-    kids(parentId).flatMap((ph) => [
+    kids(parentId).filter((ph) => showDone || !ph.done).flatMap((ph) => [
       <BuildRow
         key={ph.id}
         ph={ph}
@@ -389,6 +393,11 @@ export default function ProjectBoardScreen() {
           </View>}
           {buildRows(null, 0)}
           <NewPhaseRow styles={styles} c={c} onAdd={(name) => run(() => createPhase(userId!, { project_id: project.id, name, target_date: fridayOf(addDays(today, 7)) }))} />
+          {(showDone || countDone(null) > 0) && (
+            <Pressable style={styles.doneToggle} onPress={() => setShowDone((v) => !v)}>
+              <Text style={styles.meta}>{showDone ? '🏁 Hide finished' : `🏁 ${countDone(null)} finished · show`}</Text>
+            </Pressable>
+          )}
         </View>
       )}
     </ScrollView>
@@ -609,6 +618,7 @@ function createStyles(c: ThemeColors) {
     colHead: { fontSize: 11, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
     buildRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     buildRowTop: { backgroundColor: c.background },
+    doneToggle: { paddingHorizontal: 12, paddingVertical: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border },
     buildRowNarrow: { gap: 4, paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
     narrowLine: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: 8 },
     narrowPcts: { flexDirection: 'row', gap: 6 },
