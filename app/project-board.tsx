@@ -1,49 +1,70 @@
-// Project board: a second take on Project plans, task-first instead of
-// phase-first. One project at a time (same pick as Project plans). At the
-// top: the project's % and a strip of phase tiles (tap one to filter the
-// board to that phase and everything inside it). Below: the project's tasks
-// in four lanes, This week / Later / Waiting / Done, each row with its phase
-// and a small date. Lanes sit side by side on wide screens, stacked on phones.
+// Project board: a second take on Project plans, all about the phases.
+// One project at a time (same pick as Project plans). Two modes:
+//  - Review: one big card per main phase (date order) to see at a glance how
+//    each is going: status colour, week, client % (+ mine), hours left vs free
+//    time, and its sub-phases as coloured chips. Tap a card to open its
+//    sub-phases with their own status and next task.
+//  - Build: the phase plan as an editable outline: name, week, weight,
+//    client % and my %, add sub-phases, finish, delete; ＋ Phase at the end.
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useMemo, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { AssigneeChip } from '../components/OthersTasks';
-import { phasePath } from '../components/PhasePicker';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { showAlert } from '../lib/alert';
 import { isMeeting, isRepeatingTask } from '../lib/meetings';
+import { shortDate } from '../lib/format';
 import {
+  createPhase,
+  deletePhase,
   isManaged,
   loadPhases,
-  phaseAndDescendants,
   phaseStatuses,
+  phaseWeights,
   projectProgress,
+  updatePhase,
   type PhaseRiskLevel,
+  type PhaseStatus,
   type ProjectPhase,
 } from '../lib/projectPlan';
 import { isoWeek } from '../lib/planEmail';
-import { listOthersTasks, listProjects, listTasks, updateTask, waitsForIds } from '../lib/queries';
+import { listOthersTasks, listProjects, listTasks, updateTask } from '../lib/queries';
 import { useRemoteRefresh } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
 import { useSession } from '../lib/useSession';
-import { fromDateKey, startOfWeek, toDateKey, type WorkSettings } from '../lib/workCalendar';
+import { fromDateKey, toDateKey, type WorkSettings } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
-import { getCachedWeekPlan, loadWeekPlan } from '../lib/weekPlans';
-import { currentEstimate } from '../lib/estimate';
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dateTag = (k: string) => `${Number(k.slice(8, 10))} ${MONTHS[Number(k.slice(5, 7)) - 1]}`;
-const fmtH = (h: number) => `${Math.round(h * 10) / 10}h`;
+const dateTag = shortDate;
+const fmtH = (h: number) => `${Math.round(h)}h`;
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 
-const LEVEL: Record<PhaseRiskLevel, string> = {
-  ok: '#059669',
-  tight: '#D97706',
-  at_risk: '#DC2626',
-  overdue: '#DC2626',
-  no_tasks: '#94A3B8',
-  done: '#94A3B8',
+const LEVEL: Record<PhaseRiskLevel, { label: string; color: string }> = {
+  ok: { label: 'On track', color: '#059669' },
+  tight: { label: 'Tight', color: '#D97706' },
+  at_risk: { label: 'At risk', color: '#DC2626' },
+  overdue: { label: 'Late', color: '#DC2626' },
+  no_tasks: { label: 'No tasks', color: '#94A3B8' },
+  done: { label: 'Done', color: '#94A3B8' },
 };
+
+function addDays(key: string, n: number) {
+  const d = fromDateKey(key);
+  d.setDate(d.getDate() + n);
+  return toDateKey(d);
+}
+/** Phases are planned by week: the date kept is that week's Friday. */
+function fridayOf(key: string) {
+  const d = fromDateKey(key);
+  const isoDay = d.getDay() === 0 ? 7 : d.getDay();
+  return addDays(key, 5 - isoDay);
+}
+function whenText(today: string, key: string) {
+  const d = Math.round((fromDateKey(key).getTime() - fromDateKey(today).getTime()) / 86_400_000);
+  if (d === 0) return 'today';
+  if (d > 0) return `in ${d}d`;
+  return `${-d}d late`;
+}
 
 // Same remembered project as Project plans.
 const SELECTED_KEY = 'project_plans_selected';
@@ -64,13 +85,7 @@ function writeSelected(id: string) {
   }
 }
 
-type Lane = 'week' | 'later' | 'waiting' | 'done';
-const LANES: { key: Lane; icon: string; label: string }[] = [
-  { key: 'week', icon: '🔥', label: 'This week' },
-  { key: 'later', icon: '⏭', label: 'Later' },
-  { key: 'waiting', icon: '⏳', label: 'Waiting' },
-  { key: 'done', icon: '✓', label: 'Done' },
-];
+type Styles = ReturnType<typeof createStyles>;
 
 export default function ProjectBoardScreen() {
   const db = useSQLiteContext();
@@ -80,7 +95,7 @@ export default function ProjectBoardScreen() {
   const { session } = useSession();
   const userId = session?.user.id;
   const { width } = useWindowDimensions();
-  const wide = width >= 900;
+  const cols = width >= 1100 ? 3 : width >= 700 ? 2 : 1;
 
   const [loading, setLoading] = useState(true);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -88,28 +103,18 @@ export default function ProjectBoardScreen() {
   const [others, setOthers] = useState<Task[]>([]);
   const [phases, setPhases] = useState<ProjectPhase[]>([]);
   const [settings, setSettings] = useState<WorkSettings>(getCachedWorkSettings());
-  const [plannedIds, setPlannedIds] = useState<Set<string>>(new Set());
   const [selectedId, setSelectedId] = useState<string | null>(readSelected());
-  const [phaseFilter, setPhaseFilter] = useState<string | null>(null);
-  const [showDone, setShowDone] = useState(false);
+  const [mode, setMode] = useState<'review' | 'build'>('review');
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     if (!userId) return;
-    const monday = toDateKey(startOfWeek(new Date()));
-    const [p, t, o, ph, s, plan] = await Promise.all([
-      listProjects(db),
-      listTasks(db),
-      listOthersTasks(db),
-      loadPhases(userId),
-      loadWorkSettings(userId),
-      loadWeekPlan(userId, monday).catch(() => getCachedWeekPlan(monday)),
-    ]);
+    const [p, t, o, ph, s] = await Promise.all([listProjects(db), listTasks(db), listOthersTasks(db), loadPhases(userId), loadWorkSettings(userId)]);
     setProjects(p);
     setTasks(t);
     setOthers(o);
     setPhases(ph);
     setSettings(s);
-    setPlannedIds(new Set((plan?.days ?? []).flatMap((d) => d.items.filter((i) => !i.meeting).map((i) => i.task_id))));
     setLoading(false);
   }, [db, userId]);
   useRemoteRefresh(reload);
@@ -120,10 +125,18 @@ export default function ProjectBoardScreen() {
   );
 
   const today = toDateKey(new Date());
-  const friday = toDateKey(new Date(startOfWeek(new Date()).getTime() + 4 * 86_400_000));
   const statuses = useMemo(() => phaseStatuses({ phases, tasks, projects, settings }), [phases, tasks, projects, settings]);
   const managed = projects.filter((p) => p.kind === 'work' && !p.is_closed && isManaged(p));
   const project = managed.find((p) => p.id === selectedId) ?? managed[0];
+
+  async function run(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+    } catch (err) {
+      showAlert('Could not save', err instanceof Error ? err.message : String(err));
+    }
+    reload();
+  }
 
   if (loading) {
     return (
@@ -143,98 +156,178 @@ export default function ProjectBoardScreen() {
   }
 
   const own = phases.filter((p) => p.project_id === project.id);
-  const top = own.filter((p) => !p.parent_id).sort((a, b) => a.target_date.localeCompare(b.target_date) || a.name.localeCompare(b.name));
+  const byDate = (a: ProjectPhase, b: ProjectPhase) => a.target_date.localeCompare(b.target_date) || a.name.localeCompare(b.name);
+  const kids = (id: string | null) => own.filter((p) => p.parent_id === id).sort(byDate);
+  const top = kids(null);
+  const weights = phaseWeights(own);
+  const weightTotal = top.reduce((n, p) => n + (p.weight ?? 0), 0);
   const prog = projectProgress(own);
-  const inFilter = phaseFilter ? phaseAndDescendants(own, phaseFilter) : null;
-  const allById = new Map([...tasks, ...others].map((t) => [t.id, t]));
-  const projectTasks = [...tasks, ...others].filter(
-    (t) => t.project_id === project.id && !isMeeting(t) && !isRepeatingTask(t) && t.status !== 'cancelled' && (!inFilter || (!!t.phase_id && inFilter.has(t.phase_id)))
-  );
-
-  const laneOf = (t: Task): Lane => {
-    if (!isOpen(t)) return 'done';
-    const waitsOpen = waitsForIds(t).some((id) => {
-      const d = allById.get(id);
-      return !!d && isOpen(d);
-    });
-    if (t.assignee?.trim() || t.waiting_on || waitsOpen) return 'waiting';
-    if (plannedIds.has(t.id) || t.status === 'in_progress' || (!!t.due_date && t.due_date <= friday)) return 'week';
-    return 'later';
+  const st = (id: string): PhaseStatus | undefined => statuses.get(id);
+  const counts = { ok: 0, tight: 0, risk: 0, done: 0 };
+  for (const p of top) {
+    const l = p.done ? 'done' : st(p.id)?.level ?? 'no_tasks';
+    if (l === 'done') counts.done++;
+    else if (l === 'tight') counts.tight++;
+    else if (l === 'at_risk' || l === 'overdue') counts.risk++;
+    else counts.ok++;
+  }
+  const work = [...tasks, ...others].filter((t) => t.project_id === project.id && !isMeeting(t) && !isRepeatingTask(t));
+  const nextTaskOf = (phaseId: string) => {
+    const ids = new Set<string>([phaseId]);
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const p of own)
+        if (p.parent_id && ids.has(p.parent_id) && !ids.has(p.id)) {
+          ids.add(p.id);
+          grew = true;
+        }
+    }
+    return work
+      .filter((t) => isOpen(t) && !!t.phase_id && ids.has(t.phase_id))
+      .sort((a, b) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999'))[0];
   };
-  const byLane: Record<Lane, Task[]> = { week: [], later: [], waiting: [], done: [] };
-  for (const t of projectTasks) byLane[laneOf(t)].push(t);
-  const byDue = (a: Task, b: Task) => (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999');
-  (Object.keys(byLane) as Lane[]).forEach((k) => byLane[k].sort(byDue));
-  const next = project.next_action_task_id ? allById.get(project.next_action_task_id) : undefined;
 
   function select(id: string) {
     setSelectedId(id);
     writeSelected(id);
-    setPhaseFilter(null);
+    setOpenId(null);
   }
-  async function toggle(t: Task) {
-    await updateTask(db, t.id, { status: isOpen(t) ? 'done' : 'not_started' });
-    reload();
+  function removePhase(ph: ProjectPhase) {
+    const linked = work.filter((t) => t.phase_id === ph.id);
+    const subs = own.filter((x) => x.parent_id === ph.id);
+    showAlert(`Delete "${ph.name}"?`, linked.length || subs.length ? 'What was inside moves up one level.' : undefined, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () =>
+          run(async () => {
+            for (const t of linked) await updateTask(db, t.id, { phase_id: ph.parent_id ?? null });
+            for (const x of subs) await updatePhase(userId!, x.id, { parent_id: ph.parent_id ?? null });
+            await deletePhase(userId!, ph.id);
+          }),
+      },
+    ]);
   }
 
-  const row = (t: Task) => {
-    const lane = laneOf(t);
-    const blocker = waitsForIds(t)
-      .map((id) => allById.get(id))
-      .find((d) => !!d && isOpen(d));
-    const est = currentEstimate(t);
+  // ---------- review: one card per main phase ----------
+  const reviewCard = (ph: ProjectPhase) => {
+    const s = st(ph.id);
+    const lv = LEVEL[ph.done ? 'done' : s?.level ?? 'no_tasks'];
+    const subs = kids(ph.id);
+    const open = openId === ph.id;
+    const next = ph.done ? undefined : nextTaskOf(ph.id);
+    const client = ph.client_pct ?? 0;
+    const mine = ph.my_pct ?? 0;
     return (
-      <View key={t.id} style={[styles.card, t.id === next?.id && styles.cardNext]}>
-        <Pressable hitSlop={8} onPress={() => toggle(t)} style={[styles.check, !isOpen(t) && styles.checkOn]}>
-          {!isOpen(t) && <Text style={styles.checkMark}>✓</Text>}
-        </Pressable>
-        <Pressable style={{ flex: 1 }} onPress={() => router.push(`/task/${t.id}`)}>
-          <Text style={[styles.cardTitle, !isOpen(t) && styles.doneText]} numberOfLines={2}>
-            {t.id === next?.id ? '⭐ ' : ''}
-            {t.title}
+      <Pressable
+        key={ph.id}
+        onPress={() => setOpenId(open ? null : ph.id)}
+        style={[styles.card, { borderTopColor: lv.color }, cols > 1 && { width: `${Math.floor(100 / cols) - 2}%` as any }]}
+      >
+        <View style={styles.cardHead}>
+          <Text style={[styles.cardName, ph.done && styles.doneText]} numberOfLines={2}>
+            {ph.name}
           </Text>
-          <View style={styles.cardMeta}>
-            {!!t.phase_id && !phaseFilter && (
-              <Text style={styles.phaseTag} numberOfLines={1}>
-                {phasePath(own, t.phase_id)}
-              </Text>
-            )}
-            {!!t.due_date && isOpen(t) && <Text style={[styles.meta, t.due_date < today && styles.late]}>{dateTag(t.due_date)}</Text>}
-            {lane !== 'done' && !t.assignee?.trim() && est != null && <Text style={styles.meta}>{fmtH(est)}</Text>}
+          <View style={[styles.badge, { backgroundColor: lv.color + '22' }]}>
+            <Text style={[styles.badgeText, { color: lv.color }]}>{lv.label}</Text>
           </View>
-          {lane === 'waiting' && (blocker || t.waiting_on) && (
-            <Text style={styles.waitLine} numberOfLines={1}>
-              🔒 {blocker ? blocker.title : t.waiting_on}
-            </Text>
-          )}
-        </Pressable>
-        {!!t.assignee?.trim() && <AssigneeChip name={t.assignee} />}
-      </View>
+        </View>
+        <Text style={styles.meta}>
+          W{isoWeek(ph.target_date)} · {dateTag(ph.target_date)}
+          {!ph.done ? ` · ${whenText(today, ph.target_date)}` : ''} · {Math.round(weights.get(ph.id) ?? 0)}% of project
+        </Text>
+        <View style={styles.pctRow}>
+          <Text style={[styles.bigPct, { color: ph.done ? c.textMuted : c.text }]}>{ph.client_pct == null ? '–' : `${Math.round(client)}%`}</Text>
+          <View style={{ flex: 1, gap: 4 }}>
+            <View style={styles.bar}>
+              <View style={{ width: `${Math.min(100, client)}%`, height: '100%', backgroundColor: lv.color, borderRadius: 4 }} />
+            </View>
+            <View style={[styles.bar, { height: 4 }]}>
+              <View style={{ width: `${Math.min(100, mine)}%`, height: '100%', backgroundColor: c.textMuted, borderRadius: 2 }} />
+            </View>
+            <Text style={styles.meta}>client · you {ph.my_pct == null ? '–' : `${Math.round(mine)}%`}</Text>
+          </View>
+        </View>
+        {s && !ph.done && s.total > 0 && (
+          <Text style={[styles.meta, s.remaining > s.capacity && { color: c.danger, fontWeight: '700' }]}>
+            ⏱ {fmtH(s.remaining)} left · {fmtH(s.capacity)} free · {s.done}/{s.total} tasks
+          </Text>
+        )}
+        {subs.length > 0 && (
+          <View style={styles.subChips}>
+            {subs.map((x) => {
+              const xl = LEVEL[x.done ? 'done' : st(x.id)?.level ?? 'no_tasks'];
+              return (
+                <View key={x.id} style={[styles.subChip, { borderColor: xl.color, backgroundColor: x.done ? c.surfaceAlt : xl.color + '14' }]}>
+                  <Text style={[styles.subChipText, x.done && styles.doneText]} numberOfLines={1}>
+                    {x.done ? '✓ ' : ''}
+                    {x.name}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        )}
+        {next && (
+          <Text style={styles.nextLine} numberOfLines={1}>
+            ▶ {next.title}
+            {next.due_date ? ` · ${dateTag(next.due_date)}` : ''}
+          </Text>
+        )}
+        {open && subs.length > 0 && (
+          <View style={styles.subList}>
+            {subs.map((x) => {
+              const xs = st(x.id);
+              const xl = LEVEL[x.done ? 'done' : xs?.level ?? 'no_tasks'];
+              const xn = x.done ? undefined : nextTaskOf(x.id);
+              return (
+                <View key={x.id} style={styles.subRow}>
+                  <View style={[styles.dot, { backgroundColor: xl.color }]} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.subName, x.done && styles.doneText]}>{x.name}</Text>
+                    {xn && (
+                      <Text style={styles.meta} numberOfLines={1}>
+                        ▶ {xn.title}
+                      </Text>
+                    )}
+                  </View>
+                  {xs && xs.total > 0 && (
+                    <Text style={styles.meta}>
+                      {xs.done}/{xs.total}
+                    </Text>
+                  )}
+                  {x.target_date !== ph.target_date && <Text style={styles.meta}>W{isoWeek(x.target_date)}</Text>}
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </Pressable>
     );
   };
 
-  const lane = (k: Lane) => {
-    const meta = LANES.find((l) => l.key === k)!;
-    const list = byLane[k];
-    const folded = k === 'done' && !showDone;
-    return (
-      <View key={k} style={[styles.lane, wide && styles.laneWide]}>
-        <Pressable style={styles.laneHead} onPress={() => k === 'done' && setShowDone(!showDone)}>
-          <Text style={styles.laneTitle}>
-            {meta.icon} {meta.label}
-          </Text>
-          <View style={styles.countPill}>
-            <Text style={styles.countText}>{list.length}</Text>
-          </View>
-        </Pressable>
-        {!folded && list.map(row)}
-        {!folded && list.length === 0 && <Text style={[styles.meta, { padding: 8 }]}>—</Text>}
-      </View>
-    );
-  };
+  // ---------- build: the plan as an editable outline ----------
+  const buildRows = (parentId: string | null, depth: number): ReactNode[] =>
+    kids(parentId).flatMap((ph) => [
+      <BuildRow
+        key={ph.id}
+        ph={ph}
+        depth={depth}
+        level={ph.done ? 'done' : st(ph.id)?.level ?? 'no_tasks'}
+        weightHint={weights.get(ph.id) ?? 0}
+        styles={styles}
+        c={c}
+        onSave={(f) => run(() => updatePhase(userId!, ph.id, f))}
+        onAddSub={() => run(() => createPhase(userId!, { project_id: project.id, parent_id: ph.id, name: 'New sub-phase', target_date: ph.target_date }))}
+        onDelete={() => removePhase(ph)}
+      />,
+      ...buildRows(ph.id, depth + 1),
+    ]);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {/* project switcher */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingBottom: 4 }}>
         {managed.map((p) => {
@@ -247,81 +340,178 @@ export default function ProjectBoardScreen() {
         })}
       </ScrollView>
 
-      {/* hero: % + next action */}
-      <View style={[styles.hero, wide && { flexDirection: 'row', alignItems: 'center' }]}>
-        <View style={[styles.pctCard, wide && { width: 220 }]}>
-          <Text style={styles.ringPct}>{Math.round(prog.client)}%</Text>
-          <View style={styles.bigBar}>
+      {/* project at a glance */}
+      <View style={styles.hero}>
+        <View style={{ flex: 1, minWidth: 200, gap: 6 }}>
+          <Text style={styles.heroPct}>{Math.round(prog.client)}%</Text>
+          <View style={[styles.bar, { height: 12, borderRadius: 6 }]}>
             <View style={{ width: `${Math.min(100, prog.client)}%`, height: '100%', backgroundColor: project.color, borderRadius: 6 }} />
           </View>
-          <Text style={styles.ringSub}>client · you {Math.round(prog.mine)}%</Text>
+          <Text style={styles.meta}>client · you {Math.round(prog.mine)}%</Text>
+          {top.length > 0 && weightTotal > 0 && Math.round(weightTotal) !== 100 && <Text style={styles.warn}>Weights add up to {Math.round(weightTotal)}%</Text>}
         </View>
-        <View style={{ flex: 1, gap: 8 }}>
-          {next && isOpen(next) ? (
-            <Pressable style={styles.nextCard} onPress={() => router.push(`/task/${next.id}`)}>
-              <Text style={styles.nextLabel}>⭐ NEXT</Text>
-              <Text style={styles.nextTitle} numberOfLines={2}>
-                {next.title}
-              </Text>
-            </Pressable>
-          ) : (
-            <Pressable style={[styles.nextCard, { borderColor: c.danger }]} onPress={() => router.push(`/project-plans?project=${project.id}`)}>
-              <Text style={[styles.nextLabel, { color: c.danger }]}>⭐ NEXT ACTION?</Text>
-            </Pressable>
-          )}
-          <View style={styles.statRow}>
-            <Stat styles={styles} n={byLane.week.length} label="this week" />
-            <Stat styles={styles} n={byLane.waiting.length} label="waiting" />
-            <Stat styles={styles} n={byLane.done.length} label="done" />
-          </View>
+        <View style={styles.countRow}>
+          <Count styles={styles} n={counts.ok} color={LEVEL.ok.color} label="on track" />
+          <Count styles={styles} n={counts.tight} color={LEVEL.tight.color} label="tight" />
+          <Count styles={styles} n={counts.risk} color={LEVEL.at_risk.color} label="at risk" />
+          <Count styles={styles} n={counts.done} color={LEVEL.done.color} label="done" />
         </View>
       </View>
 
-      {/* phase strip: tap to filter */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4 }}>
-        {top.map((ph) => {
-          const s = statuses.get(ph.id);
-          const color = LEVEL[s?.level ?? 'no_tasks'];
-          const on = phaseFilter === ph.id;
-          const pct = ph.client_pct ?? 0;
-          return (
-            <Pressable key={ph.id} onPress={() => setPhaseFilter(on ? null : ph.id)} style={[styles.phaseTile, { borderTopColor: color }, on && styles.phaseTileOn]}>
-              <Text style={[styles.phaseName, ph.done && styles.doneText]} numberOfLines={2}>
-                {ph.name}
-              </Text>
-              <Text style={styles.meta}>W{isoWeek(ph.target_date)}</Text>
-              <View style={styles.tileBar}>
-                <View style={{ width: `${Math.min(100, pct)}%`, height: '100%', backgroundColor: color, borderRadius: 3 }} />
-              </View>
-              <Text style={[styles.tilePct, { color }]}>{Math.round(pct)}%</Text>
+      {/* mode switch */}
+      <View style={styles.segment}>
+        {(['review', 'build'] as const).map((m) => (
+          <Pressable key={m} style={[styles.segBtn, mode === m && styles.segOn]} onPress={() => setMode(m)}>
+            <Text style={[styles.segText, mode === m && styles.segOnText]}>{m === 'review' ? '🔍 Review' : '🏗 Build'}</Text>
+          </Pressable>
+        ))}
+      </View>
+
+      {mode === 'review' ? (
+        <View style={[styles.grid, cols > 1 && { flexDirection: 'row', flexWrap: 'wrap' }]}>
+          {top.map(reviewCard)}
+          {top.length === 0 && (
+            <Pressable onPress={() => setMode('build')}>
+              <Text style={styles.link}>🏗 Build the plan →</Text>
             </Pressable>
-          );
-        })}
-      </ScrollView>
-      {phaseFilter && (
-        <Pressable onPress={() => setPhaseFilter(null)} style={styles.filterChip}>
-          <Text style={styles.filterText}>{phasePath(own, phaseFilter)} ✕</Text>
-        </Pressable>
+          )}
+        </View>
+      ) : (
+        <View style={styles.outline}>
+          <View style={styles.outlineHead}>
+            <Text style={[styles.colHead, { flex: 1 }]}>Phase</Text>
+            <Text style={[styles.colHead, { width: 118, textAlign: 'center' }]}>Week</Text>
+            <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Weight</Text>
+            <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>Client</Text>
+            <Text style={[styles.colHead, { width: 52, textAlign: 'center' }]}>You</Text>
+            <View style={{ width: 92 }} />
+          </View>
+          {buildRows(null, 0)}
+          <NewPhaseRow styles={styles} c={c} onAdd={(name) => run(() => createPhase(userId!, { project_id: project.id, name, target_date: fridayOf(addDays(today, 7)) }))} />
+        </View>
       )}
-
-      {/* lanes */}
-      <View style={[styles.lanes, wide && { flexDirection: 'row', alignItems: 'flex-start' }]}>{LANES.map((l) => lane(l.key))}</View>
-
-      <Pressable
-        style={styles.fab}
-        onPress={() => router.push({ pathname: '/new-task', params: { prefillProjectId: project.id, ...(phaseFilter ? { phaseId: phaseFilter } : {}) } })}
-      >
-        <Text style={styles.fabText}>＋ Task</Text>
-      </Pressable>
     </ScrollView>
   );
 }
 
-function Stat({ styles, n, label }: { styles: ReturnType<typeof createStyles>; n: number; label: string }) {
+function Count({ styles, n, color, label }: { styles: Styles; n: number; color: string; label: string }) {
   return (
-    <View style={styles.stat}>
-      <Text style={styles.statN}>{n}</Text>
+    <View style={styles.count}>
+      <Text style={[styles.countN, { color }]}>{n}</Text>
       <Text style={styles.meta}>{label}</Text>
+    </View>
+  );
+}
+
+/** One line of the Build outline: everything about a phase, edited in place. */
+function BuildRow(props: {
+  ph: ProjectPhase;
+  depth: number;
+  level: PhaseRiskLevel;
+  weightHint: number;
+  styles: Styles;
+  c: ThemeColors;
+  onSave: (f: Partial<Pick<ProjectPhase, 'name' | 'target_date' | 'done' | 'weight' | 'client_pct' | 'my_pct'>>) => void;
+  onAddSub: () => void;
+  onDelete: () => void;
+}) {
+  const { ph, styles, c } = props;
+  const top = props.depth === 0;
+  const [name, setName] = useState(ph.name);
+  useEffect(() => setName(ph.name), [ph.name]);
+  const saveName = () => {
+    if (name.trim() && name.trim() !== ph.name) props.onSave({ name: name.trim() });
+  };
+  const shift = (weeks: number) => props.onSave({ target_date: fridayOf(addDays(ph.target_date, weeks * 7)) });
+  return (
+    <View style={[styles.buildRow, top && styles.buildRowTop]}>
+      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingLeft: props.depth * 18, gap: 6 }}>
+        <View style={[styles.dot, { backgroundColor: LEVEL[props.level].color }]} />
+        <TextInput
+          style={[styles.nameInput, top && { fontWeight: '700' }, ph.done && styles.doneText]}
+          value={name}
+          onChangeText={setName}
+          onBlur={saveName}
+          onSubmitEditing={saveName}
+          selectTextOnFocus
+        />
+      </View>
+      <View style={styles.weekBox}>
+        <Pressable hitSlop={6} onPress={() => shift(-1)}>
+          <Text style={styles.arrow}>‹</Text>
+        </Pressable>
+        <Text style={styles.weekText}>
+          W{isoWeek(ph.target_date)} <Text style={styles.meta}>{dateTag(ph.target_date)}</Text>
+        </Text>
+        <Pressable hitSlop={6} onPress={() => shift(1)}>
+          <Text style={styles.arrow}>›</Text>
+        </Pressable>
+      </View>
+      {top ? (
+        <>
+          <Pct styles={styles} c={c} value={ph.weight} placeholder={String(Math.round(props.weightHint))} onSave={(v) => props.onSave({ weight: v })} />
+          <Pct styles={styles} c={c} value={ph.client_pct} onSave={(v) => props.onSave({ client_pct: v })} />
+          <Pct styles={styles} c={c} value={ph.my_pct} onSave={(v) => props.onSave({ my_pct: v })} />
+        </>
+      ) : (
+        <View style={{ width: 168 }} />
+      )}
+      <View style={styles.rowActions}>
+        <Pressable hitSlop={6} onPress={props.onAddSub} accessibilityLabel="Add sub-phase">
+          <Text style={styles.act}>＋</Text>
+        </Pressable>
+        <Pressable hitSlop={6} onPress={() => props.onSave({ done: !ph.done })} accessibilityLabel={ph.done ? 'Reopen phase' : 'Finish phase'}>
+          <Text style={styles.act}>{ph.done ? '↩' : '🏁'}</Text>
+        </Pressable>
+        <Pressable hitSlop={6} onPress={props.onDelete} accessibilityLabel="Delete phase">
+          <Text style={[styles.act, { color: c.danger }]}>🗑</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function Pct(props: { styles: Styles; c: ThemeColors; value: number | null; placeholder?: string; onSave: (v: number | null) => void }) {
+  const [text, setText] = useState(props.value == null ? '' : String(props.value));
+  useEffect(() => setText(props.value == null ? '' : String(props.value)), [props.value]);
+  const save = () => {
+    const raw = text.trim().replace(',', '.').replace('%', '');
+    const v = raw === '' ? null : Math.max(0, Math.min(100, Number(raw)));
+    if (v !== null && Number.isNaN(v)) return setText(props.value == null ? '' : String(props.value));
+    if (v !== props.value) props.onSave(v);
+  };
+  return (
+    <TextInput
+      style={props.styles.pctInput}
+      value={text}
+      onChangeText={setText}
+      onBlur={save}
+      onSubmitEditing={save}
+      keyboardType="numeric"
+      placeholder={props.placeholder ?? '–'}
+      placeholderTextColor={props.c.textMuted}
+      selectTextOnFocus
+    />
+  );
+}
+
+function NewPhaseRow(props: { styles: Styles; c: ThemeColors; onAdd: (name: string) => void }) {
+  const [name, setName] = useState('');
+  const add = () => {
+    if (!name.trim()) return;
+    props.onAdd(name.trim());
+    setName('');
+  };
+  return (
+    <View style={[props.styles.buildRow, { borderBottomWidth: 0 }]}>
+      <TextInput
+        style={[props.styles.nameInput, { flex: 1 }]}
+        value={name}
+        onChangeText={setName}
+        onSubmitEditing={add}
+        placeholder="＋ Phase"
+        placeholderTextColor={props.c.link}
+      />
     </View>
   );
 }
@@ -332,50 +522,53 @@ function createStyles(c: ThemeColors) {
     content: { padding: 16, paddingBottom: 80, width: '100%', maxWidth: 1200, alignSelf: 'center', gap: 14 },
     link: { fontSize: 15, color: c.link, fontWeight: '600' },
     meta: { fontSize: 12, color: c.textMuted },
-    late: { color: c.danger, fontWeight: '700' },
+    warn: { fontSize: 12, color: c.danger, fontWeight: '600' },
     doneText: { color: c.textMuted, textDecorationLine: 'line-through' },
+    dot: { width: 10, height: 10, borderRadius: 5 },
 
     pill: { borderWidth: 1, borderColor: c.border, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 7 },
     pillText: { fontSize: 14, fontWeight: '600', color: c.text },
 
-    hero: { gap: 14 },
-    pctCard: { backgroundColor: c.surface, borderRadius: 12, padding: 14, borderWidth: 1, borderColor: c.border, gap: 8 },
-    bigBar: { height: 12, borderRadius: 6, backgroundColor: c.surfaceAlt, overflow: 'hidden' },
-    ringPct: { fontSize: 40, fontWeight: '800', color: c.text },
-    ringSub: { fontSize: 11, color: c.textMuted },
-    nextCard: { borderWidth: 1.5, borderColor: '#F59E0B', backgroundColor: '#F59E0B14', borderRadius: 12, padding: 12 },
-    nextLabel: { fontSize: 11, fontWeight: '800', color: '#B45309', letterSpacing: 0.5 },
-    nextTitle: { fontSize: 16, fontWeight: '600', color: c.text, marginTop: 2 },
-    statRow: { flexDirection: 'row', gap: 8 },
-    stat: { flex: 1, backgroundColor: c.surface, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: c.border },
-    statN: { fontSize: 22, fontWeight: '800', color: c.text },
+    hero: { flexDirection: 'row', flexWrap: 'wrap', gap: 14, backgroundColor: c.surface, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: c.border, alignItems: 'center' },
+    heroPct: { fontSize: 40, fontWeight: '800', color: c.text },
+    countRow: { flexDirection: 'row', gap: 8 },
+    count: { alignItems: 'center', minWidth: 62, paddingVertical: 6, borderRadius: 10, backgroundColor: c.background, borderWidth: 1, borderColor: c.border },
+    countN: { fontSize: 24, fontWeight: '800' },
 
-    phaseTile: { width: 128, backgroundColor: c.surface, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: c.border, borderTopWidth: 4, gap: 4 },
-    phaseTileOn: { borderColor: c.link, borderWidth: 2, borderTopWidth: 4 },
-    phaseName: { fontSize: 13, fontWeight: '700', color: c.text, minHeight: 34 },
-    tileBar: { height: 6, borderRadius: 3, backgroundColor: c.surfaceAlt, overflow: 'hidden' },
-    tilePct: { fontSize: 13, fontWeight: '800' },
-    filterChip: { alignSelf: 'flex-start', backgroundColor: c.link, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 5 },
-    filterText: { color: '#fff', fontWeight: '600', fontSize: 13 },
+    segment: { flexDirection: 'row', alignSelf: 'flex-start', backgroundColor: c.surfaceAlt, borderRadius: 12, padding: 3 },
+    segBtn: { paddingHorizontal: 18, paddingVertical: 8, borderRadius: 10 },
+    segOn: { backgroundColor: c.background },
+    segText: { fontSize: 14, fontWeight: '600', color: c.textMuted },
+    segOnText: { color: c.text },
 
-    lanes: { gap: 12 },
-    lane: { backgroundColor: c.surfaceAlt, borderRadius: 12, padding: 8, gap: 6 },
-    laneWide: { flex: 1 },
-    laneHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4, paddingVertical: 4 },
-    laneTitle: { fontSize: 14, fontWeight: '700', color: c.text },
-    countPill: { backgroundColor: c.background, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 1 },
-    countText: { fontSize: 12, fontWeight: '700', color: c.textMuted },
-    card: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, backgroundColor: c.background, borderRadius: 10, padding: 10, borderWidth: 1, borderColor: c.border },
-    cardNext: { borderColor: '#F59E0B', borderWidth: 1.5 },
-    cardTitle: { fontSize: 14, color: c.text, fontWeight: '500' },
-    cardMeta: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, alignItems: 'center' },
-    phaseTag: { fontSize: 11, color: c.link, backgroundColor: c.link + '14', borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1, maxWidth: 200 },
-    waitLine: { fontSize: 12, color: c.warning, marginTop: 4 },
-    check: { width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: c.border, alignItems: 'center', justifyContent: 'center', marginTop: 1 },
-    checkOn: { backgroundColor: '#059669', borderColor: '#059669' },
-    checkMark: { color: '#fff', fontSize: 12, fontWeight: '800' },
+    grid: { gap: 12 },
+    card: { backgroundColor: c.surface, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: c.border, borderTopWidth: 5, gap: 8 },
+    cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+    cardName: { flex: 1, fontSize: 17, fontWeight: '700', color: c.text },
+    badge: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3 },
+    badgeText: { fontSize: 12, fontWeight: '700' },
+    pctRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    bigPct: { fontSize: 30, fontWeight: '800', minWidth: 72 },
+    bar: { height: 8, borderRadius: 4, backgroundColor: c.surfaceAlt, overflow: 'hidden' },
+    subChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    subChip: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3, maxWidth: 160 },
+    subChipText: { fontSize: 12, color: c.text, fontWeight: '600' },
+    nextLine: { fontSize: 13, color: c.link },
+    subList: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.border, paddingTop: 8, gap: 8 },
+    subRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    subName: { fontSize: 14, fontWeight: '600', color: c.text },
 
-    fab: { alignSelf: 'center', backgroundColor: c.link, borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10, marginTop: 4 },
-    fabText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+    outline: { backgroundColor: c.surface, borderRadius: 14, borderWidth: 1, borderColor: c.border, overflow: 'hidden' },
+    outlineHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: c.surfaceAlt },
+    colHead: { fontSize: 11, fontWeight: '700', color: c.textMuted, textTransform: 'uppercase' },
+    buildRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: c.border },
+    buildRowTop: { backgroundColor: c.background },
+    nameInput: { flex: 1, fontSize: 14, color: c.text, paddingVertical: 6, paddingHorizontal: 6, borderRadius: 6 },
+    weekBox: { width: 118, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+    arrow: { fontSize: 20, color: c.link, paddingHorizontal: 4 },
+    weekText: { fontSize: 13, fontWeight: '600', color: c.text },
+    pctInput: { width: 52, textAlign: 'center', fontSize: 14, color: c.text, borderWidth: 1, borderColor: c.border, borderRadius: 6, paddingVertical: 5, backgroundColor: c.background },
+    rowActions: { width: 92, flexDirection: 'row', justifyContent: 'flex-end', gap: 12 },
+    act: { fontSize: 16, color: c.text },
   });
 }
