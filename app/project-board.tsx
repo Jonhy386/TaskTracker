@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { showAlert } from '../lib/alert';
 import { isMeeting, isRepeatingTask } from '../lib/meetings';
+import { shortDate } from '../lib/format';
 import {
   createPhase,
   deletePhase,
@@ -34,8 +35,7 @@ import { useSession } from '../lib/useSession';
 import { fromDateKey, toDateKey, type WorkSettings } from '../lib/workCalendar';
 import { getCachedWorkSettings, loadWorkSettings } from '../lib/workSettings';
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dateTag = (k: string) => `${Number(k.slice(8, 10))}/${MONTHS[Number(k.slice(5, 7)) - 1]}`;
+const dateTag = shortDate;
 const fmtH = (h: number) => `${Math.round(h)}h`;
 const isOpen = (t: Task) => t.status === 'not_started' || t.status === 'in_progress';
 
