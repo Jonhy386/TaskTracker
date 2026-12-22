@@ -26,10 +26,10 @@ import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { withRemainingHours } from '../../lib/planner';
+import { completeTask } from '../../lib/taskActions';
 import { addDays, fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { getCachedWorkSettings } from '../../lib/workSettings';
-import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { effectiveDue, formatDayShort, meetingDoneOn, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
@@ -411,7 +411,26 @@ function TodayMobile() {
                       {movedFrom(m, toDateKey(new Date())) ? ` · moved from ${formatDayShort(movedFrom(m, toDateKey(new Date()))!).slice(0, 3)}` : ''}
                     </Text>
                   </View>
-                  <MeetingLogButton task={m} date={toDateKey(new Date())} onLogged={reload} />
+                  {running?.task_id === m.id ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Text style={styles.runningTag}>Running</Text>
+                      <Pressable
+                        hitSlop={8}
+                        style={styles.playButton}
+                        onPress={async () => {
+                          hapticImpact();
+                          await completeTask(db, m, toDateKey(new Date()));
+                          reload();
+                        }}
+                      >
+                        <Text style={styles.playText}>Stop & close</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(m.id)}>
+                      <Text style={styles.playText}>▶</Text>
+                    </Pressable>
+                  )}
                 </Pressable>
               );
             })}

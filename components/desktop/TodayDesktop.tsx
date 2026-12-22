@@ -32,7 +32,6 @@ import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { addDays, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { ElapsedTime } from '../ElapsedTime';
-import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
 import { SIDEBAR_WIDTH } from '../DesktopSidebar';
 import { PausedTimers } from '../PausedTimers';
@@ -356,7 +355,20 @@ export function TodayDesktop() {
                 <Text style={s.pickTitle} numberOfLines={1}>
                   {m.title}
                 </Text>
-                <MeetingLogButton task={m} date={todayKey} onLogged={reload} />
+                {running?.task_id === m.id ? (
+                  <>
+                    <Pressable onPress={() => toggleTimer(m)}>
+                      <Text style={s.play}>⏸</Text>
+                    </Pressable>
+                    <Pressable onPress={() => complete(m, todayKey)}>
+                      <Text style={s.link}>Stop & close</Text>
+                    </Pressable>
+                  </>
+                ) : (
+                  <Pressable onPress={() => toggleTimer(m)}>
+                    <Text style={s.play}>▶</Text>
+                  </Pressable>
+                )}
               </Pressable>
             ))}
           </Section>
