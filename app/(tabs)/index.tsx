@@ -206,6 +206,14 @@ function TodayMobile() {
     }
   }
 
+  const runningMeeting = running?.task_id ? allMeetings.find((m) => m.id === running.task_id) : undefined;
+  async function handleStopAndClose() {
+    if (!runningMeeting) return;
+    hapticImpact();
+    await completeTask(db, runningMeeting, toDateKey(new Date()));
+    reload();
+  }
+
   // Up next first, then in progress, then work before personal, then the rest.
   const upNextIds = new Set(upNext.map((t) => t.id));
   const pickRank = (t: Task) =>
@@ -285,6 +293,11 @@ function TodayMobile() {
                 <Pressable style={styles.stopButton} onPress={handleStop}>
                   <Text style={styles.stopButtonText}>Stop</Text>
                 </Pressable>
+                {runningMeeting && (
+                  <Pressable style={styles.stopButton} onPress={handleStopAndClose}>
+                    <Text style={styles.stopButtonText}>Stop & close</Text>
+                  </Pressable>
+                )}
               </View>
             </>
           ) : (
@@ -412,20 +425,7 @@ function TodayMobile() {
                     </Text>
                   </View>
                   {running?.task_id === m.id ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <Text style={styles.runningTag}>Running</Text>
-                      <Pressable
-                        hitSlop={8}
-                        style={styles.playButton}
-                        onPress={async () => {
-                          hapticImpact();
-                          await completeTask(db, m, toDateKey(new Date()));
-                          reload();
-                        }}
-                      >
-                        <Text style={styles.playText}>Stop & close</Text>
-                      </Pressable>
-                    </View>
+                    <Text style={styles.runningTag}>Running</Text>
                   ) : (
                     <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(m.id)}>
                       <Text style={styles.playText}>▶</Text>

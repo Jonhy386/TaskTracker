@@ -265,6 +265,16 @@ export function TodayDesktop() {
             >
               <Text style={s.stopText}>Stop</Text>
             </Pressable>
+            {runningTask?.task_type === 'meeting' && (
+              <Pressable
+                style={s.stopBtn}
+                onPress={async () => {
+                  await complete(runningTask, todayKey);
+                }}
+              >
+                <Text style={s.stopText}>Stop & close</Text>
+              </Pressable>
+            )}
           </View>
         ) : null}
 
@@ -356,14 +366,7 @@ export function TodayDesktop() {
                   {m.title}
                 </Text>
                 {running?.task_id === m.id ? (
-                  <>
-                    <Pressable onPress={() => toggleTimer(m)}>
-                      <Text style={s.play}>⏸</Text>
-                    </Pressable>
-                    <Pressable onPress={() => complete(m, todayKey)}>
-                      <Text style={s.link}>Stop & close</Text>
-                    </Pressable>
-                  </>
+                  <Text style={s.mutedSm}>Running</Text>
                 ) : (
                   <Pressable onPress={() => toggleTimer(m)}>
                     <Text style={s.play}>▶</Text>
