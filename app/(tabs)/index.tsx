@@ -26,10 +26,10 @@ import type { Project, Task, TimeSession } from '../../lib/types';
 import { useSession } from '../../lib/useSession';
 import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { withRemainingHours } from '../../lib/planner';
+import { completeTask } from '../../lib/taskActions';
 import { addDays, fromDateKey, isWorkDay, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { getCachedWorkSettings } from '../../lib/workSettings';
-import { MeetingLogButton } from '../../components/MeetingLogButton';
 import { effectiveDue, formatDayShort, meetingDoneOn, movedFrom, occurrenceDone, occursOn } from '../../lib/meetings';
 import { useIsDesktop } from '../../lib/useDesktop';
 import { TodayDesktop } from '../../components/desktop/TodayDesktop';
@@ -206,6 +206,14 @@ function TodayMobile() {
     }
   }
 
+  const runningMeeting = running?.task_id ? allMeetings.find((m) => m.id === running.task_id) : undefined;
+  async function handleStopAndClose() {
+    if (!runningMeeting) return;
+    hapticImpact();
+    await completeTask(db, runningMeeting, toDateKey(new Date()));
+    reload();
+  }
+
   // Up next first, then in progress, then work before personal, then the rest.
   const upNextIds = new Set(upNext.map((t) => t.id));
   const pickRank = (t: Task) =>
@@ -285,6 +293,11 @@ function TodayMobile() {
                 <Pressable style={styles.stopButton} onPress={handleStop}>
                   <Text style={styles.stopButtonText}>Stop</Text>
                 </Pressable>
+                {runningMeeting && (
+                  <Pressable style={styles.stopButton} onPress={handleStopAndClose}>
+                    <Text style={styles.stopButtonText}>Stop & close</Text>
+                  </Pressable>
+                )}
               </View>
             </>
           ) : (
@@ -411,7 +424,13 @@ function TodayMobile() {
                       {movedFrom(m, toDateKey(new Date())) ? ` · moved from ${formatDayShort(movedFrom(m, toDateKey(new Date()))!).slice(0, 3)}` : ''}
                     </Text>
                   </View>
-                  <MeetingLogButton task={m} date={toDateKey(new Date())} onLogged={reload} />
+                  {running?.task_id === m.id ? (
+                    <Text style={styles.runningTag}>Running</Text>
+                  ) : (
+                    <Pressable hitSlop={8} style={styles.playButton} onPress={() => handleStartTask(m.id)}>
+                      <Text style={styles.playText}>▶</Text>
+                    </Pressable>
+                  )}
                 </Pressable>
               );
             })}

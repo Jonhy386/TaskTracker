@@ -32,7 +32,6 @@ import { getCachedWeekPlan, loadWeekPlan } from '../../lib/weekPlans';
 import { addDays, startOfWeek, toDateKey } from '../../lib/workCalendar';
 import { nextPlannedTag, nextPlannedTasks, TODAY_TARGET, type NextPlanned } from '../../lib/nextPlanned';
 import { ElapsedTime } from '../ElapsedTime';
-import { MeetingLogButton } from '../MeetingLogButton';
 import { getAutoZoom } from '../../lib/useDesktop';
 import { SIDEBAR_WIDTH } from '../DesktopSidebar';
 import { PausedTimers } from '../PausedTimers';
@@ -266,6 +265,16 @@ export function TodayDesktop() {
             >
               <Text style={s.stopText}>Stop</Text>
             </Pressable>
+            {runningTask?.task_type === 'meeting' && (
+              <Pressable
+                style={s.stopBtn}
+                onPress={async () => {
+                  await complete(runningTask, todayKey);
+                }}
+              >
+                <Text style={s.stopText}>Stop & close</Text>
+              </Pressable>
+            )}
           </View>
         ) : null}
 
@@ -356,7 +365,13 @@ export function TodayDesktop() {
                 <Text style={s.pickTitle} numberOfLines={1}>
                   {m.title}
                 </Text>
-                <MeetingLogButton task={m} date={todayKey} onLogged={reload} />
+                {running?.task_id === m.id ? (
+                  <Text style={s.mutedSm}>Running</Text>
+                ) : (
+                  <Pressable onPress={() => toggleTimer(m)}>
+                    <Text style={s.play}>▶</Text>
+                  </Pressable>
+                )}
               </Pressable>
             ))}
           </Section>
