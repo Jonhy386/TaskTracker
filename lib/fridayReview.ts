@@ -270,6 +270,71 @@ export function comparePlan(args: {
   return out;
 }
 
+export interface DoneRow {
+  task_id: string;
+  title: string;
+  meeting: boolean;
+  /** Repeating tasks / recurring meetings: how many occurrences were ticked this week. */
+  times: number;
+  logged_hours: number;
+}
+
+export interface DoneGroup {
+  project_id: string | null;
+  rows: DoneRow[];
+}
+
+/**
+ * Everything finished in the week (Mon-Sun), grouped by project. Needs no saved
+ * plan: one-off tasks come from completed_at, repeating tasks and recurring
+ * meetings from their ticked occurrences (done_dates). Meetings are included;
+ * personal projects and other people's tasks are not.
+ */
+export function doneThisWeek(args: {
+  week: string;
+  tasks: Task[];
+  projectsById: Map<string, Project>;
+  /** task id -> completed_at (ISO) */
+  completions: Map<string, string>;
+  /** task id -> seconds logged in the week */
+  loggedSeconds: Map<string, number>;
+  weekEndIso: string;
+}): DoneGroup[] {
+  const { week, tasks, projectsById, completions, loggedSeconds, weekEndIso } = args;
+  const days = new Set(Array.from({ length: 7 }, (_, i) => addDaysKey(week, i)));
+  const weekStartIso = fromDateKey(week).toISOString();
+  const byProject = new Map<string | null, DoneRow[]>();
+  for (const t of tasks) {
+    if (t.assignee?.trim()) continue;
+    if (t.status === 'cancelled') continue;
+    if (projectsById.get(t.project_id)?.kind === 'personal') continue;
+    const ticked = [...doneDates(t)].filter((d) => days.has(d)).length;
+    let times = ticked;
+    if (!ticked) {
+      const at = completions.get(t.id);
+      if (!at || at < weekStartIso || at >= weekEndIso) continue;
+      if (isRepeatingTask(t)) continue;
+      times = 1;
+    }
+    const row: DoneRow = {
+      task_id: t.id,
+      title: t.title,
+      meeting: isMeeting(t),
+      times,
+      logged_hours: round2((loggedSeconds.get(t.id) ?? 0) / 3600),
+    };
+    const key = t.project_id ?? null;
+    byProject.set(key, [...(byProject.get(key) ?? []), row]);
+  }
+  const name = (id: string | null) => (id ? projectsById.get(id)?.name ?? '' : '');
+  return [...byProject.entries()]
+    .map(([project_id, rows]) => ({
+      project_id,
+      rows: rows.sort((a, b) => Number(a.meeting) - Number(b.meeting) || a.title.localeCompare(b.title)),
+    }))
+    .sort((a, b) => name(a.project_id).localeCompare(name(b.project_id)));
+}
+
 /** Seconds logged per task between two ISO times (local DB). */
 export async function loggedSecondsByTask(db: SQLiteDatabase, fromIso: string, toIso: string): Promise<Map<string, number>> {
   const rows = await db.getAllAsync<{ task_id: string; secs: number }>(

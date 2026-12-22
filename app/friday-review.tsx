@@ -17,6 +17,7 @@ import { formatDateDMY, formatHours } from '../lib/format';
 import {
   addDaysKey,
   comparePlan,
+  doneThisWeek,
   createObjective,
   deleteObjective,
   listStaleTasks,
@@ -158,6 +159,12 @@ export default function FridayReviewScreen() {
     () => (baseline ? comparePlan({ baseline, tasksById, projectsById, completions, loggedSeconds: logged, weekEndIso }) : null),
     [baseline, tasksById, projectsById, completions, logged, weekEndIso]
   );
+
+  const doneGroups = useMemo(
+    () => doneThisWeek({ week, tasks, projectsById, completions, loggedSeconds: logged, weekEndIso }),
+    [week, tasks, projectsById, completions, logged, weekEndIso]
+  );
+  const doneCount = doneGroups.reduce((n, g) => n + g.rows.length, 0);
 
   const phasesById = useMemo(() => new Map(phases.map((p) => [p.id, p])), [phases]);
   // Task ids planned in a week (frozen plan for the reviewed week, saved plans
@@ -487,8 +494,9 @@ export default function FridayReviewScreen() {
   const onTrack = projectRows.length - needsAttention.length;
   const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting', locked: 'Next action is locked 🔒' } as const;
 
-  type StepKey = 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'next' | 'email';
+  type StepKey = 'done' | 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'next' | 'email';
   const steps: { key: StepKey; label: string }[] = [
+    { key: 'done', label: 'Done' },
     { key: 'stale', label: 'Stale tasks' },
     ...(baseline ? [{ key: 'slipped' as const, label: 'Slipped' }] : []),
     ...(managed.length > 0 ? [{ key: 'projects' as const, label: 'Projects' }] : []),
@@ -538,6 +546,36 @@ export default function FridayReviewScreen() {
         <Text style={styles.stepCount}>
           Step {stepIndex + 1} of {steps.length}
         </Text>
+
+        {current === 'done' && (
+          <View>
+            {header(`Done · week ${isoWeek(week)}`, <Text style={styles.meta}>{doneCount}</Text>)}
+            {doneGroups.length === 0 && <Text style={styles.meta}>Nothing finished yet.</Text>}
+            {doneGroups.map((g) => {
+              const p = g.project_id ? projectsById.get(g.project_id) : null;
+              return (
+                <View key={g.project_id ?? 'none'} style={{ marginTop: 12 }}>
+                  <View style={styles.titleLine}>
+                    {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
+                    <Text style={styles.subTitle}>
+                      {p?.name ?? 'No project'} · {g.rows.length}
+                    </Text>
+                  </View>
+                  {g.rows.map((r) => (
+                    <Pressable key={r.task_id} style={styles.compareRow} onPress={() => router.push(`/task/${r.task_id}`)}>
+                      <Text style={styles.compareTitle} numberOfLines={1}>
+                        {r.meeting ? '👥 ' : ''}
+                        {r.title}
+                        {r.times > 1 ? ` ×${r.times}` : ''}
+                      </Text>
+                      {r.logged_hours > 0 && <Text style={styles.meta}>{formatHours(r.logged_hours)}</Text>}
+                    </Pressable>
+                  ))}
+                </View>
+              );
+            })}
+          </View>
+        )}
 
         {current === 'stale' && (
           <View>
