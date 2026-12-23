@@ -343,6 +343,12 @@ export default function FridayReviewScreen() {
   const weekTitle = week === thisWeek ? 'this week' : week === addDaysKey(thisWeek, -7) ? 'last week' : week === addDaysKey(thisWeek, 7) ? 'next week' : null;
   const STATUS_COLOR = { achieved: '#059669', in_progress: '#FACC15', blocked: c.danger } as const;
 
+  // Move an objective to another planned week (same objective: status, reason and tasks go with it).
+  function moveObjective(o: WeeklyObjective, to: string) {
+    setObjectives((list) => list.map((x) => (x.id === o.id ? { ...x, week_start: to } : x)));
+    run(() => updateObjective(userId!, o.id, { week_start: to }));
+  }
+
   function renderObjective(o: WeeklyObjective, review: boolean) {
     if (editing === o.id) {
       return (
@@ -380,6 +386,14 @@ export default function FridayReviewScreen() {
             </View>
             {!!meta && <Text style={styles.meta}>{meta}</Text>}
           </Pressable>
+          {!review &&
+            [next1, next2]
+              .filter((w) => w !== o.week_start)
+              .map((w) => (
+                <Pressable key={w} hitSlop={6} style={styles.moveChip} onPress={() => moveObjective(o, w)}>
+                  <Text style={styles.moveText}>→ W{isoWeek(w)}</Text>
+                </Pressable>
+              ))}
           {review && (
             <View style={styles.lights}>
               {(['achieved', 'in_progress', 'blocked'] as const).map((st) => (
@@ -1228,6 +1242,8 @@ function createStyles(c: ThemeColors) {
     outlookLine: { fontSize: 14, color: c.textMuted, marginTop: 6 },
     outlookPrimary: { backgroundColor: c.accent, borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 14 },
     outlookSkip: { borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 10, borderWidth: 1, borderColor: c.border },
+    moveChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface },
+    moveText: { fontSize: 13, fontWeight: '600', color: c.text },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
     badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
