@@ -12,6 +12,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import React, { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { PhasePicker, phasePath } from '../components/PhasePicker';
 import { RecoverObjectives } from '../components/RecoverObjectives';
 import { RiskBadge } from '../components/RiskBadge';
 import { showAlert } from '../lib/alert';
@@ -1058,16 +1059,8 @@ function ObjectiveEditor(props: {
       {projectPhases.length > 0 && (
         <>
           <Text style={styles.fieldLabel}>Phase it advances (optional)</Text>
-          <View style={styles.chips}>
-            <Pressable style={[styles.chip, !validPhase && styles.chipOn]} onPress={() => setPhaseId(null)}>
-              <Text style={[styles.chipText, !validPhase && styles.chipOnText]}>None</Text>
-            </Pressable>
-            {projectPhases.map((ph) => (
-              <Pressable key={ph.id} style={[styles.chip, validPhase === ph.id && styles.chipOn]} onPress={() => setPhaseId(ph.id)}>
-                <Text style={[styles.chipText, validPhase === ph.id && styles.chipOnText]}>{ph.name}</Text>
-              </Pressable>
-            ))}
-          </View>
+          {validPhase && <Text style={styles.phasePath}>✓ {phasePath(projectPhases, validPhase)}</Text>}
+          <PhasePicker key={projectId} phases={projectPhases} value={validPhase} onPick={setPhaseId} allowNone />
         </>
       )}
       <Text style={styles.fieldLabel}>Linked tasks</Text>
@@ -1211,7 +1204,8 @@ function createStyles(c: ThemeColors) {
     blocked: { backgroundColor: c.danger, borderColor: c.danger },
     chipOnTextDark: { color: '#111111', fontWeight: '600' },
     chipText: { fontSize: 13, color: c.text },
-    chipOnText: { color: '#ffffff', fontWeight: '600' },
+    // On the accent background: white in light mode, black in dark mode (was always white, invisible in dark mode).
+    chipOnText: { color: c.accentText, fontWeight: '600' },
     link: { fontSize: 13, color: c.link, fontWeight: '500' },
     input: {
       fontSize: 15,
@@ -1244,6 +1238,7 @@ function createStyles(c: ThemeColors) {
     outlookSkip: { borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 10, borderWidth: 1, borderColor: c.border },
     moveChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface },
     moveText: { fontSize: 13, fontWeight: '600', color: c.text },
+    phasePath: { fontSize: 14, fontWeight: '700', color: c.text, marginBottom: 6 },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
     badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
