@@ -550,3 +550,53 @@ export async function fetchOutlookChanges(token: string | undefined): Promise<Ou
     return null;
   }
 }
+
+// ---------- recover earlier objectives ----------
+
+const RECOVER_WEEKS = 12;
+
+/**
+ * Objectives from before `firstTarget` (a Monday) that are not achieved, not dismissed, not
+ * already copied into a later week, and belong to a work project (or none). Newest first.
+ * `dismissed_at` comes from its own query so the app keeps working before the migration is run.
+ */
+export async function loadRecoverable(userId: string, firstTarget: string, projects: Project[]): Promise<WeeklyObjective[]> {
+  const from = addDaysKey(firstTarget, -7 * RECOVER_WEEKS);
+  const { data, error } = await supabase
+    .from('weekly_objectives')
+    .select(OBJ_COLUMNS)
+    .eq('user_id', userId)
+    .gte('week_start', from)
+    .lte('week_start', addDaysKey(firstTarget, 14));
+  if (error || !data) return [];
+  const all = (data as WeeklyObjective[]).map((o) => ({ ...o, task_ids: o.task_ids ?? [] }));
+  const dismissed = new Set<string>();
+  const d = await supabase.from('weekly_objectives').select('id').eq('user_id', userId).not('dismissed_at', 'is', null);
+  if (!d.error) for (const r of (d.data ?? []) as { id: string }[]) dismissed.add(r.id);
+  const personal = new Set(projects.filter((p) => p.kind === 'personal').map((p) => p.id));
+  const key = (o: WeeklyObjective) => `${o.title.trim().toLowerCase()}|${o.project_id ?? ''}`;
+  return all
+    .filter((o) => o.week_start < firstTarget && o.status !== 'achieved' && !dismissed.has(o.id))
+    .filter((o) => !o.project_id || !personal.has(o.project_id))
+    // Same title + project already in a later week: it was carried (also covers copies made by hand).
+    .filter((o) => !all.some((x) => x.week_start > o.week_start && key(x) === key(o)))
+    .sort((a, b) => b.week_start.localeCompare(a.week_start) || a.sort - b.sort);
+}
+
+/** Never offer this objective again (carried or dropped). Its status and reason stay as they were. */
+export async function dismissObjective(userId: string, id: string): Promise<void> {
+  const { error } = await supabase
+    .from('weekly_objectives')
+    .update({ dismissed_at: new Date().toISOString() })
+    .eq('user_id', userId)
+    .eq('id', id);
+  if (error) throw new Error('Needs the database update first');
+}
+
+/** Copy an objective into `week` (title, project, phase, still-open tasks). The original is left untouched, then marked as handled. */
+export async function carryObjective(userId: string, o: WeeklyObjective, week: string, tasks: Task[]): Promise<void> {
+  const open = new Set(tasks.filter((t) => t.status === 'not_started' || t.status === 'in_progress').map((t) => t.id));
+  await createObjective(userId, { week_start: week, title: o.title, project_id: o.project_id, phase_id: o.phase_id ?? null, task_ids: o.task_ids.filter((id) => open.has(id)) });
+  // Title + project match already hides it; this is the explicit mark (ignored before the migration).
+  await dismissObjective(userId, o.id).catch(() => {});
+}

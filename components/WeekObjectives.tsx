@@ -2,11 +2,13 @@
 // from their linked tasks, so it's clear which are on track and which slip:
 // an objective slips when some of its open tasks aren't in this week's plan.
 import { useRouter } from 'expo-router';
+import { RecoverObjectives } from './RecoverObjectives';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { formatDateDMY } from '../lib/format';
 import {
   PICK_FOLD,
+  addDaysKey,
   createObjective,
   loadObjectives,
   objectiveProgress,
@@ -16,7 +18,7 @@ import {
 } from '../lib/fridayReview';
 import { isoWeek } from '../lib/planEmail';
 import { loadPhases, type ProjectPhase } from '../lib/projectPlan';
-import { toDateKey } from '../lib/workCalendar';
+import { toDateKey, startOfWeek } from '../lib/workCalendar';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { Project, Task } from '../lib/types';
 
@@ -106,9 +108,16 @@ export function WeekObjectives(props: {
     </Pressable>
   );
 
+  // Earlier objectives that were not achieved, offered while planning this week or a coming one.
+  const recover =
+    weekKey >= toDateKey(startOfWeek(new Date())) ? (
+      <RecoverObjectives userId={userId} targets={[weekKey, addDaysKey(weekKey, 7)]} projects={projects} tasks={tasks} onChanged={() => setReload((n) => n + 1)} />
+    ) : null;
+
   if (!objectives.length) {
     return (
       <View style={{ marginTop: 6 }}>
+        {recover}
         <Text style={styles.muted}>🎯</Text>
         {addBox}
       </View>
@@ -190,6 +199,8 @@ export function WeekObjectives(props: {
   }
 
   return (
+    <View style={{ maxWidth: 720 }}>
+    {recover}
     <View style={styles.box}>
       <Text style={styles.title}>🎯 Objectives</Text>
       {objectives.map((o) => {
@@ -230,6 +241,7 @@ export function WeekObjectives(props: {
         );
       })}
       {addBox}
+    </View>
     </View>
   );
 }

@@ -12,6 +12,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import React, { useCallback, useMemo, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { RecoverObjectives } from '../components/RecoverObjectives';
 import { RiskBadge } from '../components/RiskBadge';
 import { showAlert } from '../lib/alert';
 import { formatDateDMY, formatHours } from '../lib/format';
@@ -916,6 +917,8 @@ export default function FridayReviewScreen() {
             </Pressable>
           </View>
         )}
+
+        {current === 'next' && <RecoverObjectives userId={userId} targets={[next1, next2]} projects={projects} tasks={tasks} onChanged={reload} />}
 
         {current === 'next' &&
           [next1, next2].map((w) => (
