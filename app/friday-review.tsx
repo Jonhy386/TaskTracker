@@ -5,7 +5,7 @@
 // manage that need something (missing next action, phases at risk; hidden when
 // you manage none), 4) light this week's objectives, with plan vs done folded
 // away, 5) suggest pulling from Outlook (only when it has something new; manual: Review & import / Skip),
-// 6) objectives for the next two weeks, 7) copy the email. Kept short on purpose: no helper paragraphs.
+// 6) objectives for the next two weeks, 7) plan each of those weeks (opens Plan my week; skippable), 8) copy the email. Kept short on purpose: no helper paragraphs.
 // Same data as the connector's list_objectives / get_plan_vs_done /
 // list_stale_tasks / get_plan_email.
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -524,7 +524,7 @@ export default function FridayReviewScreen() {
   const onTrack = projectRows.length - needsAttention.length;
   const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting', locked: 'Next action is locked 🔒' } as const;
 
-  type StepKey = 'done' | 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'outlook' | 'next' | 'email';
+  type StepKey = 'done' | 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'outlook' | 'next' | 'plan1' | 'plan2' | 'email';
   const steps: { key: StepKey; label: string }[] = [
     { key: 'done', label: 'Done' },
     { key: 'stale', label: 'Stale tasks' },
@@ -533,6 +533,8 @@ export default function FridayReviewScreen() {
     { key: 'checkpoint', label: `Week ${isoWeek(week)} objectives` },
     ...(outlook ? [{ key: 'outlook' as const, label: 'Outlook' }] : []),
     { key: 'next', label: 'Next 2 weeks' },
+    { key: 'plan1', label: `Plan week ${isoWeek(next1)}` },
+    { key: 'plan2', label: `Plan week ${isoWeek(next2)}` },
     { key: 'email', label: 'Email' },
   ];
   const stepIndex = Math.min(step, steps.length - 1);
@@ -948,6 +950,28 @@ export default function FridayReviewScreen() {
             </View>
           ))}
 
+        {(current === 'plan1' || current === 'plan2') &&
+          (() => {
+            const w = current === 'plan1' ? next1 : next2;
+            const planned = !!nextPlans[w];
+            const count = objectives.filter((o) => o.week_start === w).length;
+            return (
+              <View>
+                {header(`Week ${isoWeek(w)}`)}
+                <View style={styles.planCard}>
+                  <Text style={styles.planBig}>🎯 {count}</Text>
+                  <Text style={[styles.planLine, planned && { color: '#059669' }]}>{planned ? '✓ Planned' : 'Not planned'}</Text>
+                </View>
+                <Pressable style={styles.planPrimary} onPress={() => router.push({ pathname: '/plan-week', params: { week: w } })}>
+                  <Text style={styles.primaryText}>{planned ? 'Open plan' : 'Plan week'} {isoWeek(w)}</Text>
+                </Pressable>
+                <Pressable style={styles.planSkip} onPress={() => setStep(stepIndex + 1)}>
+                  <Text style={styles.navBtnText}>Skip</Text>
+                </Pressable>
+              </View>
+            );
+          })()}
+
         {current === 'email' && (
           <View>
             {header('Email')}
@@ -1239,6 +1263,11 @@ function createStyles(c: ThemeColors) {
     moveChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface },
     moveText: { fontSize: 13, fontWeight: '600', color: c.text },
     phasePath: { fontSize: 14, fontWeight: '700', color: c.text, marginBottom: 6 },
+    planCard: { marginTop: 4, padding: 20, borderRadius: 14, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, alignItems: 'center' },
+    planBig: { fontSize: 36, fontWeight: '800', color: c.text },
+    planLine: { fontSize: 14, color: c.textMuted, marginTop: 6 },
+    planPrimary: { backgroundColor: c.accent, borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 14 },
+    planSkip: { borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 10, borderWidth: 1, borderColor: c.border },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
     badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
