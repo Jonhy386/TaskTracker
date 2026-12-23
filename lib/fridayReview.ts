@@ -508,3 +508,45 @@ export function pickerGroups(input: {
   const rank = (g: PickGroup) => (g.planned ? 0 : phaseId && g.key === `ph:${phaseId}` ? 1 : g.key === 'ph:' ? 3 : 2);
   return [...groups.values()].sort((a, b) => rank(a) - rank(b) || b.tasks.length - a.tasks.length);
 }
+
+// ---------- Outlook suggestion (Friday review step before "Next 2 weeks") ----------
+
+export interface OutlookChanges {
+  fresh: number;
+  changed: number;
+  gone: number;
+  daysOff: number;
+  total: number;
+}
+
+/** Counts what the Outlook proposals hold. Meetings João already skipped do not count. */
+export function summarizeOutlook(p: {
+  items?: { kind: string }[];
+  gone?: unknown[];
+  daysOff?: unknown[];
+}): OutlookChanges {
+  const items = p.items ?? [];
+  const fresh = items.filter((i) => i.kind === 'new').length;
+  const changed = items.filter((i) => i.kind === 'changed').length;
+  const gone = (p.gone ?? []).length;
+  const daysOff = (p.daysOff ?? []).length;
+  return { fresh, changed, gone, daysOff, total: fresh + changed + gone + daysOff };
+}
+
+/**
+ * Asks the Worker whether Outlook has anything new. Only reads, never imports.
+ * Returns null when there is nothing, the feed fails or the calendar link is not set up,
+ * so the review simply skips the step.
+ */
+export async function fetchOutlookChanges(token: string | undefined): Promise<OutlookChanges | null> {
+  if (!token) return null;
+  try {
+    const base = Platform.OS === 'web' ? '' : 'https://tasktracker-pwa.joaomlopes1995.workers.dev';
+    const res = await fetch(`${base}/api/outlook/proposals`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) return null;
+    const s = summarizeOutlook(await res.json());
+    return s.total > 0 ? s : null;
+  } catch {
+    return null;
+  }
+}

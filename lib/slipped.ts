@@ -11,7 +11,7 @@ import type { ObjectiveStatus, WeeklyObjective } from './fridayReview';
 import { supabase } from './supabase';
 import type { Task } from './types';
 
-export type SlipKind = 'next_week' | 'estimate' | 'waiting' | 'drop';
+export type SlipKind = 'next_week' | 'estimate' | 'waiting' | 'drop' | 'ignore';
 
 export interface SlipDecision {
   kind: SlipKind;
@@ -46,7 +46,7 @@ export function slippedTasks(plannedNotDone: { task_id: string }[], tasksById: M
 /** Objective colour a decision implies: waiting on someone = red (blocked), anything else still moving = yellow. Drop leaves it alone. */
 export function slipColor(kind: SlipKind): ObjectiveStatus | null {
   if (kind === 'waiting') return 'blocked';
-  if (kind === 'drop') return null;
+  if (kind === 'drop' || kind === 'ignore') return null; // ignore = still happening this week, leave it
   return 'in_progress';
 }
 

@@ -1,10 +1,11 @@
 // Friday review, one step per screen (Back / Next at the bottom):
-// 1) decide on stale tasks, 2) slipped tasks: planned this week, not done, one
+// 1) decide on stale tasks, 2) slipped tasks: planned this week, not done (Ignore = still coming this week), one
 // card at a time (Next week / New estimate / Waiting / Drop; a choice on a task
 // linked to an objective lights it and writes its reason), 3) projects you
 // manage that need something (missing next action, phases at risk; hidden when
 // you manage none), 4) light this week's objectives, with plan vs done folded
-// away, 5) objectives for the next two weeks, 6) copy the email. Kept short on purpose: no helper paragraphs.
+// away, 5) suggest pulling from Outlook (only when it has something new; manual: Review & import / Skip),
+// 6) objectives for the next two weeks, 7) copy the email. Kept short on purpose: no helper paragraphs.
 // Same data as the connector's list_objectives / get_plan_vs_done /
 // list_stale_tasks / get_plan_email.
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -18,6 +19,8 @@ import {
   addDaysKey,
   comparePlan,
   doneThisWeek,
+  fetchOutlookChanges,
+  type OutlookChanges,
   createObjective,
   deleteObjective,
   listStaleTasks,
@@ -107,6 +110,9 @@ export default function FridayReviewScreen() {
   const [slipAt, setSlipAt] = useState<string | null>(null); // task id of the card on screen
   const [slipMode, setSlipMode] = useState<'estimate' | 'waiting' | null>(null);
   const [slipInput, setSlipInput] = useState('');
+  // Outlook suggestion: null = nothing new, feed failed or not set up (step is skipped).
+  const [outlook, setOutlook] = useState<OutlookChanges | null>(null);
+  const token = session?.access_token;
 
   const weekEndIso = fromDateKey(addDaysKey(week, 7)).toISOString();
 
@@ -144,11 +150,17 @@ export default function FridayReviewScreen() {
     setLoading(false);
   }, [db, userId, week]);
 
+  // Re-checked on every focus, so coming back from the import screen updates (or removes) the step.
+  const checkOutlook = useCallback(() => {
+    fetchOutlookChanges(token).then(setOutlook);
+  }, [token]);
+
   useRemoteRefresh(reload);
   useFocusEffect(
     useCallback(() => {
       reload();
-    }, [reload])
+      checkOutlook();
+    }, [reload, checkOutlook])
   );
 
   const tasksById = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
@@ -238,7 +250,9 @@ export default function FridayReviewScreen() {
     const decision: SlipDecision = { kind, ...extra, at: new Date().toISOString() };
     const reopen = t.status === 'cancelled' ? { status: 'not_started' as const } : {};
     const taskFields =
-      kind === 'drop'
+      kind === 'ignore'
+        ? {}
+        : kind === 'drop'
         ? { status: 'cancelled' as const }
         : kind === 'next_week'
           ? { ...reopen, pinned_week: nextWeek }
@@ -262,9 +276,9 @@ export default function FridayReviewScreen() {
     setSlipInput('');
     setSlipAt(slipOpen.find((x) => x.id !== t.id)?.id ?? null);
     await run(async () => {
-      await updateTask(db, t.id, taskFields);
+      if (Object.keys(taskFields).length) await updateTask(db, t.id, taskFields);
       await saveSlipDecisions(userId, week, all);
-      for (const u of updates) await updateObjective(userId, u.id, { status: u.status, reason: u.reason });
+      for (const u of kind === 'ignore' && !previous ? [] : updates) await updateObjective(userId, u.id, { status: u.status, reason: u.reason });
     });
   }
 
@@ -494,13 +508,14 @@ export default function FridayReviewScreen() {
   const onTrack = projectRows.length - needsAttention.length;
   const PROBLEM_SHORT = { missing: 'Nothing next', finished: 'Next action is done', waiting: 'Next action is waiting', locked: 'Next action is locked 🔒' } as const;
 
-  type StepKey = 'done' | 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'next' | 'email';
+  type StepKey = 'done' | 'stale' | 'slipped' | 'projects' | 'checkpoint' | 'outlook' | 'next' | 'email';
   const steps: { key: StepKey; label: string }[] = [
     { key: 'done', label: 'Done' },
     { key: 'stale', label: 'Stale tasks' },
     ...(baseline ? [{ key: 'slipped' as const, label: 'Slipped' }] : []),
     ...(managed.length > 0 ? [{ key: 'projects' as const, label: 'Projects' }] : []),
     { key: 'checkpoint', label: `Week ${isoWeek(week)} objectives` },
+    ...(outlook ? [{ key: 'outlook' as const, label: 'Outlook' }] : []),
     { key: 'next', label: 'Next 2 weeks' },
     { key: 'email', label: 'Email' },
   ];
@@ -655,6 +670,7 @@ export default function FridayReviewScreen() {
                   { kind: 'next_week', icon: '➡️', label: `Week ${isoWeek(addDaysKey(week, 7))}` },
                   { kind: 'estimate', icon: '⏱️', label: 'New estimate' },
                   { kind: 'waiting', icon: '⏳', label: 'Waiting' },
+                  { kind: 'ignore', icon: '👍', label: 'Ignore' },
                   { kind: 'drop', icon: '🗑️', label: 'Drop' },
                 ];
                 return (
@@ -766,7 +782,7 @@ export default function FridayReviewScreen() {
                 {slipped.map((t) => {
                   const d = slipDecisions[t.id];
                   const p = projectsById.get(t.project_id);
-                  const ICON: Record<SlipKind, string> = { next_week: '➡️', estimate: '⏱️', waiting: '⏳', drop: '🗑️' };
+                  const ICON: Record<SlipKind, string> = { next_week: '➡️', estimate: '⏱️', waiting: '⏳', drop: '🗑️', ignore: '👍' };
                   return (
                     <Pressable key={t.id} style={[styles.row, styles.rowLine]} onPress={() => setSlipAt(t.id)}>
                       {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
@@ -873,6 +889,31 @@ export default function FridayReviewScreen() {
               ) : (
                 <Text style={styles.meta}>No saved plan this week.</Text>
               ))}
+          </View>
+        )}
+
+        {current === 'outlook' && outlook && (
+          <View>
+            {header('Outlook')}
+            <View style={styles.outlookCard}>
+              <Text style={styles.outlookBig}>📥 {outlook.total}</Text>
+              <Text style={styles.outlookLine}>
+                {[
+                  outlook.fresh && `${outlook.fresh} new`,
+                  outlook.changed && `${outlook.changed} changed`,
+                  outlook.gone && `${outlook.gone} removed`,
+                  outlook.daysOff && `${outlook.daysOff} ${outlook.daysOff === 1 ? 'day' : 'days'} off`,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </View>
+            <Pressable style={styles.outlookPrimary} onPress={() => router.push('/outlook-import')}>
+              <Text style={styles.primaryText}>Review & import</Text>
+            </Pressable>
+            <Pressable style={styles.outlookSkip} onPress={() => setStep(stepIndex + 1)}>
+              <Text style={styles.navBtnText}>Skip</Text>
+            </Pressable>
           </View>
         )}
 
@@ -1179,6 +1220,11 @@ function createStyles(c: ThemeColors) {
     emailBox: { marginTop: 10, padding: 12, borderRadius: 10, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border },
     emailText: { fontSize: 14, color: c.text, lineHeight: 20 },
     primaryBtn: { backgroundColor: c.accent, borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 12 },
+    outlookCard: { marginTop: 4, padding: 20, borderRadius: 14, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, alignItems: 'center' },
+    outlookBig: { fontSize: 36, fontWeight: '800', color: c.text },
+    outlookLine: { fontSize: 14, color: c.textMuted, marginTop: 6 },
+    outlookPrimary: { backgroundColor: c.accent, borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 14 },
+    outlookSkip: { borderRadius: 14, paddingVertical: 18, alignItems: 'center', marginTop: 10, borderWidth: 1, borderColor: c.border },
     primaryBtnSmall: { backgroundColor: c.accent, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 6 },
     primaryText: { color: c.accentText, fontWeight: '700', fontSize: 14 },
     badge: { borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
