@@ -49,16 +49,16 @@ function buildModel(input) {
   const sorted = [...input.objectives].sort(
     (a, b) => a.week_start.localeCompare(b.week_start) || a.sort - b.sort || a.created_at.localeCompare(b.created_at)
   );
-  const label = (o) => {
+  const label = (o, withPhase = true) => {
     const p = input.projectName(o.project_id);
-    const ph = input.phaseName?.(o.phase_id);
+    const ph = withPhase ? input.phaseName?.(o.phase_id) : null;
     return `${p ? `${p}: ` : ""}${o.title}${ph ? ` (fase: ${ph})` : ""}`;
   };
   const nextWeeks = [addDays(input.weekStart, 7), addDays(input.weekStart, 14)];
   return {
     pastWeek: isoWeek(input.weekStart),
     past: sorted.filter((o) => o.week_start === input.weekStart).map((o) => ({ color: o.status, label: label(o), reason: o.status && o.status !== "achieved" ? o.reason?.trim() || null : null })),
-    next: nextWeeks.map((w) => ({ week: isoWeek(w), labels: sorted.filter((o) => o.week_start === w).map(label) })),
+    next: nextWeeks.map((w) => ({ week: isoWeek(w), labels: sorted.filter((o) => o.week_start === w).map((o) => label(o, false)) })),
     days: nextWeeks.map((w) => {
       const plan = input.plans[w];
       const byDate = new Map((plan ?? []).map((d) => [d.date, d]));
@@ -67,7 +67,7 @@ function buildModel(input) {
         const d = byDate.get(date);
         let text = d ? dayHighlight(d, input) : "";
         if (!text && d && d.capacity === 0 && d.reason && d.reason !== "Not a work day") {
-          text = d.reason === "Day off" ? "Folga" : d.reason === "Past" ? "" : `Feriado (${d.reason})`;
+          text = d.reason === "Day off" ? "F\xE9rias" : d.reason === "Past" ? "" : `Feriado (${d.reason})`;
         }
         return `${name} (${ddmm(date)}): ${text || "\u2014"}`;
       });
