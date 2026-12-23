@@ -113,7 +113,7 @@ export default function RootLayout() {
           <Stack.Screen name="classify" options={{ title: 'Unclassified tasks' }} />
           <Stack.Screen name="friday-review" options={{ title: 'Friday review' }} />
           <Stack.Screen name="project-plans" options={{ title: 'Project plans' }} />
-          <Stack.Screen name="gantt" options={{ title: 'Gantt' }} />
+          <Stack.Screen name="gantt" options={{ title: 'Gantt projects' }} />
           <Stack.Screen name="project-board" options={{ title: 'Project board (new)' }} />
           <Stack.Screen name="clients" options={{ title: 'Client view' }} />
           <Stack.Screen name="outlook-import" options={{ title: 'Import from Outlook' }} />

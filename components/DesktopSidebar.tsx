@@ -4,30 +4,14 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { getRunningSession, getTask, listPausedSessions, listPendingCaptures, listProjects, onTimerChange, pauseTimer, stopTimer, type PausedTimer } from '../lib/queries';
+import { ALERT_ITEMS, MORE_GROUPS, SETTINGS_ITEM, type MoreRoute } from '../lib/moreMenu';
 import { PausedTimers } from './PausedTimers';
 import { notifyRemoteChange } from '../lib/remoteChanges';
 import { useThemeColors, type ThemeColors } from '../lib/theme';
 import type { TimeSession } from '../lib/types';
 import { ElapsedTime } from './ElapsedTime';
 
-type Route =
-  | '/'
-  | '/dashboard'
-  | '/tasks'
-  | '/ideas'
-  | '/plan-week'
-  | '/friday-review'
-  | '/project-plans'
-  | '/project-board'
-  | '/gantt'
-  | '/clients'
-  | '/outlook-import'
-  | '/calendar'
-  | '/reports'
-  | '/needs-review'
-  | '/estimates'
-  | '/classify'
-  | '/settings';
+type Route = '/' | '/dashboard' | '/plan-week' | '/reports' | MoreRoute;
 
 // Same destinations as the phone: its bottom bar (Today, Plan week, Time,
 // Dashboard) first, then the More screen's items in the same order, flattened
@@ -38,23 +22,6 @@ const MAIN: { label: string; icon: string; route: Route; key: string }[] = [
   { label: 'Time report', icon: '📊', route: '/reports', key: '3' },
   { label: 'Dashboard', icon: '📈', route: '/dashboard', key: '4' },
 ];
-const MORE: { label: string; icon: string; route: Route }[] = [
-  { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
-  { label: 'Project plans', icon: '🧭', route: '/project-plans' },
-  // Hidden for now; restore this line to bring the board back.
-  // { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
-  { label: 'Gantt', icon: '📐', route: '/gantt' },
-  { label: 'Client view', icon: '🤝', route: '/clients' },
-  { label: 'Import from Outlook', icon: '📥', route: '/outlook-import' },
-  { label: 'Tasks', icon: '✅', route: '/tasks' },
-  { label: 'Ideas', icon: '💡', route: '/ideas' },
-  { label: 'Calendar', icon: '📅', route: '/calendar' },
-  { label: 'Needs review', icon: '📋', route: '/needs-review' },
-  { label: 'Estimates vs actual', icon: '🎯', route: '/estimates' },
-  { label: 'Unclassified tasks', icon: '🏷️', route: '/classify' },
-  { label: 'Settings', icon: '⚙️', route: '/settings' },
-];
-
 export const SIDEBAR_WIDTH = 232;
 
 export function DesktopSidebar() {
@@ -128,6 +95,7 @@ export function DesktopSidebar() {
     return () => window.removeEventListener('keydown', onKey);
   }, [router]);
 
+  const counts = { pending: pendingCount, unclassified };
   const isActive = (route: Route) =>
     route === '/' ? pathname === '/' : pathname === route || pathname.startsWith(route + '/');
 
@@ -156,23 +124,43 @@ export function DesktopSidebar() {
         />
       ))}
 
-      <Text style={styles.groupLabel}>More</Text>
-      {MORE.map((item) => (
-        <NavItem
-          key={item.route}
-          {...item}
-          badge={
-            item.route === '/needs-review' && pendingCount > 0
-              ? String(pendingCount)
-              : item.route === '/classify' && unclassified > 0
-                ? String(unclassified)
-                : undefined
-          }
-          active={isActive(item.route)}
-          onPress={() => router.navigate(item.route)}
-          styles={styles}
-        />
+      {MORE_GROUPS.map((g) => (
+        <View key={g.title}>
+          <Text style={styles.groupLabel}>{g.title}</Text>
+          {g.items.map((item) => (
+            <NavItem
+              key={item.route}
+              {...item}
+              active={isActive(item.route)}
+              onPress={() => router.navigate(item.route)}
+              styles={styles}
+            />
+          ))}
+        </View>
       ))}
+      {ALERT_ITEMS.some((a) => counts[a.key] > 0) && (
+        <View>
+          <Text style={[styles.groupLabel, styles.groupLabelAlert]}>To do</Text>
+          {ALERT_ITEMS.filter((a) => counts[a.key] > 0).map(({ item, key }) => (
+            <NavItem
+              key={item.route}
+              {...item}
+              alert
+              badge={String(counts[key])}
+              active={isActive(item.route)}
+              onPress={() => router.navigate(item.route)}
+              styles={styles}
+            />
+          ))}
+        </View>
+      )}
+      <Text style={styles.groupLabel}>App</Text>
+      <NavItem
+        {...SETTINGS_ITEM}
+        active={isActive(SETTINGS_ITEM.route)}
+        onPress={() => router.navigate(SETTINGS_ITEM.route)}
+        styles={styles}
+      />
 
       <View style={{ flex: 1 }} />
 
@@ -222,6 +210,7 @@ function NavItem(props: {
   icon: string;
   active: boolean;
   badge?: string;
+  alert?: boolean;
   onPress: () => void;
   styles: ReturnType<typeof createStyles>;
 }) {
@@ -233,11 +222,12 @@ function NavItem(props: {
       style={(state) => [
         styles.item,
         (state as { hovered?: boolean }).hovered && !props.active && styles.itemHover,
+        props.alert && styles.itemAlert,
         props.active && styles.itemActive,
       ]}
     >
       <Text style={styles.itemIcon}>{props.icon}</Text>
-      <Text style={[styles.itemLabel, props.active && styles.itemLabelActive]}>{props.label}</Text>
+      <Text style={[styles.itemLabel, props.alert && styles.itemLabelAlert, props.active && styles.itemLabelActive]}>{props.label}</Text>
       {props.badge && <Text style={styles.badge}>{props.badge}</Text>}
     </Pressable>
   );
@@ -280,7 +270,7 @@ function createStyles(c: ThemeColors) {
       textTransform: 'uppercase',
       letterSpacing: 0.5,
       paddingHorizontal: 10,
-      marginTop: 18,
+      marginTop: 12,
       marginBottom: 4,
     },
     item: {
@@ -292,6 +282,9 @@ function createStyles(c: ThemeColors) {
       borderRadius: 8,
     },
     itemHover: { backgroundColor: c.surfaceAlt },
+    itemAlert: { backgroundColor: c.warningBg },
+    itemLabelAlert: { color: c.warning, fontWeight: '700' },
+    groupLabelAlert: { color: c.danger },
     itemActive: { backgroundColor: c.surfaceAlt },
     itemIcon: { fontSize: 15, width: 20, textAlign: 'center' },
     itemLabel: { flex: 1, fontSize: 14, color: c.textSecondary },
