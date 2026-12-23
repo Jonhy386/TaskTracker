@@ -63,8 +63,8 @@ export function computeGaps(
   const nowMs = now.getTime();
   const dayStartMs = fromDateKey(day).getTime();
   const isToday = nowMs >= dayStartMs && nowMs < dayStartMs + 86_400_000;
-  // Today: nothing while a timer runs, and only up to now.
-  if (isToday && sessions.some((s) => !s.end_time)) return [];
+  // Today: only up to now. A running timer counts as an entry up to now,
+  // so time before it started still shows as a gap.
 
   let free: Range[] = ranges.map(([a, b]) => [a, isToday ? Math.min(b, nowMs) : b] as Range).filter(([a, b]) => b > a);
   for (const s of sessions) {
