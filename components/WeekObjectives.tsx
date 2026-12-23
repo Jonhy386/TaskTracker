@@ -72,6 +72,15 @@ export function WeekObjectives(props: {
     await updateObjective(userId, o.id, { task_ids: ids });
   }
 
+  const curMonday = toDateKey(startOfWeek(new Date()));
+  const moveTargets = [addDaysKey(weekKey, 7), addDaysKey(weekKey, -7)].filter((w) => w >= curMonday);
+  async function moveTo(o: WeeklyObjective, week: string) {
+    if (!userId) return;
+    setObjectives((list) => list.filter((x) => x.id !== o.id));
+    await updateObjective(userId, o.id, { week_start: week });
+    setReload((n) => n + 1);
+  }
+
   async function addObjective() {
     const title = newTitle.trim();
     if (!userId || !title) return;
@@ -236,6 +245,15 @@ export function WeekObjectives(props: {
             )}
             <Text style={[styles.state, { color: state.color }]}>{state.text}</Text>
             </Pressable>
+            {weekKey >= curMonday && (
+              <View style={styles.moveRow}>
+                {moveTargets.map((w) => (
+                  <Pressable key={w} hitSlop={6} style={styles.moveChip} onPress={() => moveTo(o, w)}>
+                    <Text style={styles.moveText}>→ W{isoWeek(w)}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
             {renderPicker(o)}
           </View>
         );
@@ -262,6 +280,9 @@ function createStyles(c: ThemeColors) {
     group: { fontSize: 13, fontWeight: '700', color: c.textSecondary, marginBottom: 2 },
     pickRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7, paddingHorizontal: 6, borderRadius: 8 },
     mark: { width: 18, fontSize: 18, fontWeight: '700', color: c.textMuted, textAlign: 'center' },
+    moveRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
+    moveChip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1, borderColor: c.border },
+    moveText: { fontSize: 13, fontWeight: '600', color: c.text },
     muted: { fontSize: 13, color: c.textMuted },
     link: { color: c.link, fontWeight: '500' },
   });

@@ -25,6 +25,7 @@ export function RecoverObjectives(props: {
   const [list, setList] = useState<WeeklyObjective[]>([]);
   const [later, setLater] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState(false);
+  const [showLater, setShowLater] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -33,8 +34,11 @@ export function RecoverObjectives(props: {
   }, [userId, targets, projects]);
   useEffect(load, [load]);
 
-  const shown = list.filter((o) => !later.has(o.id));
-  if (shown.length === 0) return null;
+  // "Later" is not saved: those come back by themselves next time the review is opened.
+  const pending = list.filter((o) => !later.has(o.id));
+  const parked = list.filter((o) => later.has(o.id));
+  if (list.length === 0) return null;
+  const shown = showLater ? [...pending, ...parked] : pending;
   const projectOf = (id: string | null) => projects.find((p) => p.id === id);
 
   async function act(fn: () => Promise<void>) {
@@ -54,15 +58,29 @@ export function RecoverObjectives(props: {
   return (
     <View style={styles.box}>
       <Pressable style={styles.head} onPress={() => setOpen((v) => !v)}>
-        <Text style={styles.title}>↩️ {shown.length}</Text>
-        <Text style={styles.muted}>{open ? '▴' : '▾'}</Text>
+        <Text style={styles.title}>↩️ {list.length}</Text>
+        <View style={styles.headRight}>
+          {parked.length > 0 && (
+            <Pressable
+              hitSlop={6}
+              style={[styles.chip, showLater && styles.chipOn]}
+              onPress={() => {
+                setShowLater((v) => !v);
+                setOpen(true);
+              }}
+            >
+              <Text style={styles.muted}>🕒 {parked.length}</Text>
+            </Pressable>
+          )}
+          <Text style={styles.muted}>{open ? '▴' : '▾'}</Text>
+        </View>
       </Pressable>
       {open &&
         shown.map((o) => {
           const p = projectOf(o.project_id);
           return (
             <View key={o.id} style={styles.row}>
-              <View style={styles.line}>
+              <View style={[styles.line, later.has(o.id) && { opacity: 0.7 }]}>
                 {p && <View style={[styles.dot, { backgroundColor: p.color }]} />}
                 <Text style={styles.name} numberOfLines={2}>
                   {o.title}
@@ -75,9 +93,11 @@ export function RecoverObjectives(props: {
                     <Text style={styles.mainText}>→ W{isoWeek(w)}</Text>
                   </Pressable>
                 ))}
-                <Pressable style={styles.btn} onPress={() => setLater((s) => new Set(s).add(o.id))}>
-                  <Text style={styles.btnText}>Later</Text>
-                </Pressable>
+                {!later.has(o.id) && (
+                  <Pressable style={styles.btn} onPress={() => setLater((s) => new Set(s).add(o.id))}>
+                    <Text style={styles.btnText}>Later</Text>
+                  </Pressable>
+                )}
                 <Pressable style={styles.btn} onPress={() => act(() => dismissObjective(userId!, o.id))}>
                   <Text style={[styles.btnText, { color: c.danger }]}>Drop</Text>
                 </Pressable>
@@ -93,6 +113,9 @@ function createStyles(c: ThemeColors) {
   return StyleSheet.create({
     box: { marginBottom: 16, padding: 12, borderRadius: 12, backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, maxWidth: 720 },
     head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+    headRight: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    chip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, borderWidth: 1, borderColor: c.border },
+    chipOn: { backgroundColor: c.surfaceAlt },
     title: { fontSize: 16, fontWeight: '700', color: c.text },
     muted: { fontSize: 12, color: c.textMuted },
     row: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: c.border },
