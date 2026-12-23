@@ -74,9 +74,9 @@ export function PhasePicker(props: {
     backgroundColor: on ? c.accent : strong ? c.surfaceAlt : c.background,
     borderRadius: 16,
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 10,
   });
-  const chipText = (on: boolean) => ({ fontSize: 14, fontWeight: '500' as const, color: on ? c.accentText : c.text });
+  const chipText = (on: boolean) => ({ fontSize: 15, fontWeight: '500' as const, color: on ? c.accentText : c.text });
 
   return (
     <View style={{ gap: 8 }}>
@@ -99,12 +99,12 @@ export function PhasePicker(props: {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {props.allowNone && !level && (
           <Pressable style={chip(!value)} onPress={() => pick(null)}>
-            <Text style={chipText(!value)}>No phase</Text>
+            <Text style={chipText(!value)}>{!value ? '✓ ' : ''}No phase</Text>
           </Pressable>
         )}
         {parent && (
           <Pressable style={chip(value === parent.id)} onPress={() => pick(parent.id)}>
-            <Text style={chipText(value === parent.id)}>Whole phase</Text>
+            <Text style={chipText(value === parent.id)}>{value === parent.id ? '✓ ' : ''}Whole phase</Text>
           </Pressable>
         )}
         {list.map((p) => {
@@ -113,6 +113,7 @@ export function PhasePicker(props: {
           return (
             <Pressable key={p.id} style={chip(on)} onPress={() => (hasKids ? setLevel(p.id) : pick(p.id))}>
               <Text style={chipText(on)} numberOfLines={1}>
+                {on ? '✓ ' : ''}
                 {p.name}
                 {hasKids ? ' ›' : ''}
               </Text>
