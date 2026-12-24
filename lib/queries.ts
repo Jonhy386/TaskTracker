@@ -165,6 +165,7 @@ export async function createTask(
     lead_days?: number | null;
     category?: string | null;
     assignee?: string | null;
+    version_id?: string | null;
   }
 ): Promise<Task> {
   const id = generateId();
@@ -174,8 +175,8 @@ export async function createTask(
     fields = { ...fields, due_date: null };
   }
   await db.runAsync(
-    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, category, assignee)
-     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO tasks (id, title, description, project_id, due_date, status, created_at, updated_at, total_time_seconds, estimate_hours, task_type, start_time, end_time, repeat_days, start_date, lead_days, category, assignee, version_id)
+     VALUES (?, ?, ?, ?, ?, 'not_started', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     id,
     fields.title,
     fields.description ?? null,
@@ -191,7 +192,8 @@ export async function createTask(
     fields.start_date ?? null,
     fields.lead_days ?? null,
     fields.category ?? null,
-    fields.assignee?.trim() || null
+    fields.assignee?.trim() || null,
+    fields.version_id ?? null
   );
   await enqueueSync(db, 'tasks', id, 'upsert');
   return {
@@ -222,7 +224,7 @@ export async function createTask(
 export async function updateTask(
   db: SQLiteDatabase,
   id: string,
-  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'revised_estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id' | 'assignee' | 'waits_for'>>
+  fields: Partial<Pick<Task, 'title' | 'description' | 'project_id' | 'due_date' | 'status' | 'estimate_hours' | 'revised_estimate_hours' | 'pinned_week' | 'task_type' | 'start_time' | 'end_time' | 'repeat_days' | 'start_date' | 'lead_days' | 'done_dates' | 'checklist' | 'waiting_on' | 'waiting_until' | 'needs_minutes' | 'prep_hours' | 'category' | 'moved_dates' | 'phase_id' | 'assignee' | 'waits_for' | 'version_id'>>
 ): Promise<void> {
   if (fields.due_date) {
     // Personal projects don't take due dates (see dueDateAllowed).
@@ -238,6 +240,11 @@ export async function updateTask(
     // A phase belongs to one project: moving the task drops the link.
     const current = await getTask(db, id);
     if (current && current.project_id !== fields.project_id && current.phase_id) fields = { ...fields, phase_id: null };
+  }
+  if (fields.project_id && fields.version_id === undefined) {
+    // A version belongs to one project too.
+    const current = await getTask(db, id);
+    if (current && current.project_id !== fields.project_id && current.version_id) fields = { ...fields, version_id: null };
   }
   const entries = Object.entries(fields).filter(([, v]) => v !== undefined);
   if (entries.length === 0) return;

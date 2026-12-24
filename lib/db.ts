@@ -16,6 +16,8 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
   await addMissingColumns(db, 'tasks', {
     // Repeating meetings/tasks: one-week moves and skips ('orig>new' pairs).
     moved_dates: 'TEXT',
+    // Personal projects: the version a task belongs to (see lib/versions.ts).
+    version_id: 'TEXT',
   });
 }
 

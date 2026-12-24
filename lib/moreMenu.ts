@@ -10,6 +10,7 @@ export type MoreRoute =
   | '/calendar'
   | '/clients'
   | '/gantt'
+  | '/versions'
   | '/estimates'
   | '/needs-review'
   | '/classify'
@@ -30,6 +31,7 @@ export const MORE_GROUPS: { title: string; items: MoreItem[] }[] = [
     items: [
       { label: 'Friday review', icon: '🗒️', route: '/friday-review' },
       { label: 'Project plans', icon: '🧭', route: '/project-plans' },
+      { label: 'Versions', icon: '🏷️', route: '/versions' },
       // Hidden for now; restore this line to bring the board back.
       // { label: 'Project board (new)', icon: '🗂️', route: '/project-board' },
       { label: 'Import from Outlook', icon: '📥', route: '/outlook-import' },

@@ -172,6 +172,27 @@ export function registerTools(server, { rest, userId }) {
     }
   };
 
+  // Versions (personal projects only): a version is a name + one expected delivery date; its tasks carry no
+  // dates or estimates. Tasks reference it with version_id; no version = the project's backlog.
+  const versionSchema = z
+    .string()
+    .nullable()
+    .optional()
+    .describe("Personal projects only: the version this task belongs to (version id or name, see list_versions); null = back to the backlog. Tasks in a version take no dates or estimates.");
+  async function resolveVersion(ref, project) {
+    if (project.kind !== 'personal') throw new Error(`"${project.name}" is a work project: versions are only for personal projects.`);
+    const rows = await rest('GET', `project_versions?user_id=eq.${await userId()}&project_id=eq.${enc(project.id)}&select=*`);
+    const r = String(ref).trim().toLowerCase();
+    const hit = rows.find((v) => v.id === ref) || rows.find((v) => v.name.toLowerCase() === r);
+    if (!hit) throw new Error(`No version "${ref}" in ${project.name}. Known: ${rows.map((v) => v.name).join(', ') || '(none, create one with create_version)'}`);
+    return hit;
+  }
+  const checkVersionTask = (t) => {
+    if (t.task_type === 'meeting' || t.repeat_days || t.due_date || t.estimate_hours != null) {
+      throw new Error('A task in a version takes no dates, repeats or estimates, and is not a meeting. Leave those out.');
+    }
+  };
+
   // Ideas: effort tag and priority order (1 = do first).
   const ideaEffortSchema = z
     .enum(['quick_win', 'long_view'])
@@ -326,10 +347,11 @@ export function registerTools(server, { rest, userId }) {
         prep_hours: z.number().min(0).max(40).nullable().optional().describe('Meetings: hours of preparation needed beforehand (null/0 = none); the app creates a linked "Prepare" task'),
         phase_id: z.string().nullable().optional().describe('Managed projects: the macro-plan phase this task moves forward (id from get_project_plan)'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does this task (their name); omit/null = the user does it. Someone else's tasks are reminders only: never planned, timed or estimated; the app shows them only in Project plans (👤 Others section at the bottom)."),
+        version: versionSchema,
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id, assignee }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id, assignee, version }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
@@ -337,6 +359,8 @@ export function registerTools(server, { rest, userId }) {
       const p = await resolveProject(project);
       checkDueDate(p, { due_date, task_type, repeat_days });
       checkCategory(p, category);
+      const ver = version ? await resolveVersion(version, p) : null;
+      if (ver) checkVersionTask({ task_type, repeat_days, due_date, estimate_hours });
       const isMtg = task_type === 'meeting';
       const who = isMtg ? null : assignee?.trim() || null;
       const now = nowIso();
@@ -366,6 +390,7 @@ export function registerTools(server, { rest, userId }) {
         needs_minutes: isMtg ? needs_minutes ?? null : null,
         prep_hours: isMtg && prep_hours ? prep_hours : null,
         phase_id: !isMtg && phase_id ? (await checkPhase(phase_id, p.id)).id : null,
+        version_id: ver?.id ?? null,
         created_by: 'claude',
       });
       return showTask(row);
@@ -409,10 +434,11 @@ export function registerTools(server, { rest, userId }) {
         phase_id: z.string().nullable().optional().describe('Managed projects: macro-plan phase (id from get_project_plan), or null to unlink'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does it (their name); null = back to the user. Someone else's tasks are reminders only (no time, planning or estimates)."),
         waits_for: z.array(z.string()).nullable().optional().describe('Ids of the tasks (same phase, mine or someone else\'s, as in the app\'s Project plans) this task waits for; [] or null = none. While any is open the task is locked: kept out of Today and Plan my week.'),
+        version: versionSchema,
       },
       annotations: write,
     },
-    safe(async ({ task_id, project, checklist, ...changes }) => {
+    safe(async ({ task_id, project, checklist, version, ...changes }) => {
       const current = await getOne('tasks', task_id);
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
       if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
@@ -445,10 +471,124 @@ export function registerTools(server, { rest, userId }) {
       if (target) checkCategory(target, patch.category);
       // Moving a task into a personal project drops its category (categories are work-only).
       if (target?.kind === 'personal' && current.category) patch.category = null;
+      if (version === null) patch.version_id = null;
+      else if (version !== undefined) {
+        const ver = await resolveVersion(version, target);
+        checkVersionTask({ ...current, ...patch });
+        patch.version_id = ver.id;
+      } else if (project && target.id !== current.project_id && current.version_id) patch.version_id = null; // a version belongs to one project
       if (patch.phase_id) await checkPhase(patch.phase_id, target.id);
       else if (project && target.id !== current.project_id && patch.phase_id === undefined) patch.phase_id = null; // a phase belongs to one project
       const [row] = await rest('PATCH', `tasks?id=eq.${enc(task_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
       return showTask(row);
+    })
+  );
+
+  server.registerTool(
+    'list_versions',
+    {
+      description:
+        "List the versions of João's PERSONAL projects (e.g. Progresso) with their tasks. A version = name + one expected delivery date + who set it (delivery_source: 'me' = João, 'claude' = a prediction) + active (being worked on now: shown on the app's kanban board). tasks_open/tasks_done count its tasks; each version lists its task ids, titles and status. backlog = the project's tasks not in any version yet.",
+      inputSchema: {
+        project: z.string().optional().describe('Personal project id, name, alias or workspace folder (default: all personal projects)'),
+        active_only: z.boolean().optional().describe('Only active versions'),
+      },
+      annotations: readOnly,
+    },
+    safe(async ({ project, active_only }) => {
+      const uid = await userId();
+      const projects = (await listProjects()).filter((p) => p.kind === 'personal' && !p.is_closed);
+      const chosen = project ? [await resolveProject(project)] : projects;
+      const out = [];
+      for (const p of chosen) {
+        if (p.kind !== 'personal') throw new Error(`"${p.name}" is a work project: versions are only for personal projects.`);
+        const [versions, tasks] = await Promise.all([
+          rest('GET', `project_versions?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&select=*&order=delivery_date.asc.nullslast,sort.asc`),
+          rest('GET', `tasks?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&task_type=eq.task&status=neq.cancelled&select=id,title,status,version_id,created_by&order=created_at.asc`),
+        ]);
+        const brief = ({ id, title, status }) => ({ id, title, status });
+        const ids = new Set(versions.map((v) => v.id));
+        out.push({
+          project: p.name,
+          versions: versions
+            .filter((v) => !active_only || v.active)
+            .map(({ user_id, ...v }) => {
+              const list = tasks.filter((t) => t.version_id === v.id);
+              return { ...v, tasks_open: list.filter((t) => t.status !== 'done').length, tasks_done: list.filter((t) => t.status === 'done').length, tasks: list.map(brief) };
+            }),
+          backlog: tasks.filter((t) => !t.version_id || !ids.has(t.version_id)).map(brief),
+        });
+      }
+      return out;
+    })
+  );
+
+  server.registerTool(
+    'create_version',
+    {
+      description:
+        "Create a version in a PERSONAL project (e.g. Progresso). Delivery date is optional: João sets it himself in the app, or you predict it from the workload (then delivery_source is 'claude'). Versions cannot be deleted; set active false to park one.",
+      inputSchema: {
+        project: z.string().describe('Personal project id, name, alias or workspace folder'),
+        name: z.string().min(1).max(60).describe("e.g. 'v1.2'"),
+        delivery_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Expected delivery, YYYY-MM-DD'),
+        delivery_source: z.enum(['me', 'claude']).optional().describe("Who set the date. Default 'claude' (you predicted it); use 'me' only when João told you the date."),
+        active: z.boolean().optional().describe('Being worked on now (shown on the kanban board). Default true'),
+      },
+      annotations: write,
+    },
+    safe(async ({ project, name, delivery_date, delivery_source, active }) => {
+      const p = await resolveProject(project);
+      if (p.kind !== 'personal') throw new Error(`"${p.name}" is a work project: versions are only for personal projects.`);
+      const uid = await userId();
+      const existing = await rest('GET', `project_versions?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&select=name`);
+      if (existing.some((v) => v.name.toLowerCase() === name.trim().toLowerCase())) throw new Error(`Version "${name}" already exists in ${p.name}`);
+      const now = nowIso();
+      const [row] = await rest('POST', 'project_versions', {
+        id: uuid(),
+        user_id: uid,
+        project_id: p.id,
+        name: name.trim(),
+        delivery_date: delivery_date ?? null,
+        delivery_source: delivery_source ?? (delivery_date ? 'claude' : 'me'),
+        active: active ?? true,
+        sort: Date.now() % 1_000_000_000,
+        created_by: 'claude',
+        created_at: now,
+        updated_at: now,
+      });
+      const { user_id, ...v } = row;
+      return v;
+    })
+  );
+
+  server.registerTool(
+    'update_version',
+    {
+      description:
+        "Update a version: rename it, set its expected delivery date (predicted from the workload; update it whenever João replans, and say which date you changed) or mark it active/inactive. Setting delivery_date marks delivery_source 'claude' unless you pass 'me' (only when João told you the date). Never overwrite a date João set himself (delivery_source 'me') unless he asked you to.",
+      inputSchema: {
+        version_id: z.string(),
+        name: z.string().min(1).max(60).optional(),
+        delivery_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
+        delivery_source: z.enum(['me', 'claude']).optional(),
+        active: z.boolean().optional(),
+      },
+      annotations: write,
+    },
+    safe(async ({ version_id, name, delivery_date, delivery_source, active }) => {
+      const current = await getOne('project_versions', version_id);
+      const patch = {};
+      if (name !== undefined) patch.name = name.trim();
+      if (active !== undefined) patch.active = active;
+      if (delivery_date !== undefined) {
+        patch.delivery_date = delivery_date;
+        patch.delivery_source = delivery_source ?? 'claude';
+      } else if (delivery_source !== undefined) patch.delivery_source = delivery_source;
+      if (!Object.keys(patch).length) return (({ user_id, ...v }) => v)(current);
+      const [row] = await rest('PATCH', `project_versions?id=eq.${enc(version_id)}&user_id=eq.${await userId()}`, { ...patch, updated_at: nowIso() });
+      const { user_id, ...v } = row;
+      return v;
     })
   );
 
