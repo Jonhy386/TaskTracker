@@ -37,6 +37,10 @@ export function registerTools(server, { rest, userId }) {
   const uuid = () => crypto.randomUUID();
   const nowIso = () => new Date().toISOString();
   const STATUSES = ['not_started', 'in_progress', 'done', 'cancelled'];
+  // Personal-project tasks in a version also have 'in_tests' (made, being checked on João's PC). It is stored as
+  // status 'in_progress' + in_tests = true, so every work screen, planner and report still sees an open, in-progress task.
+  const STATUSES_P = [...STATUSES, 'in_tests'];
+  const STATE_HELP = "Personal-project tasks use four board states: not_started = nothing made yet; in_progress = being made; in_tests = made, being checked on João's PC; done = in a version he can play. (cancelled = dropped.) 'in_tests' is for personal-project tasks only.";
   const COLORS = ['#4F46E5', '#059669', '#DC2626', '#D97706', '#0891B2', '#7C3AED', '#DB2777', '#65A30D'];
 
   async function listProjects() {
@@ -104,7 +108,8 @@ export function registerTools(server, { rest, userId }) {
     if (!locked || t.estimate_hours == null) return { estimate_hours: hours, revised_estimate_hours: null };
     return { revised_estimate_hours: hours === Number(t.estimate_hours) ? null : hours };
   };
-  const showTask = ({ user_id, ...t }, names) => ({ ...t, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
+  // in_tests only counts while the task is in_progress (see STATUSES_P above).
+  const showTask = ({ user_id, in_tests, ...t }, names) => ({ ...t, status: in_tests && t.status === 'in_progress' ? 'in_tests' : t.status, checklist: parseChecklist(t.checklist), ...(names ? { project: names[t.project_id] ?? null } : {}) });
 
   // Task categories: optional type of work (e.g. 'Configuration'). The categories are their own
   // list (user_settings.categories, managed in the app's Settings > Categories or with add_category /
@@ -289,10 +294,10 @@ export function registerTools(server, { rest, userId }) {
     'list_tasks',
     {
       description:
-        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal. Tasks someone else does (assignee) are left out unless include_others: they're project-management reminders only (no time, planning, estimates or category) and never count anywhere.",
+        "List tasks, newest first. By default only open tasks (not_started / in_progress) of WORK projects: the app is mainly for work and personal tasks stay out of view unless looked up on purpose. To see personal tasks, name the project or pass include_personal. Tasks someone else does (assignee) are left out unless include_others: they're project-management reminders only (no time, planning, estimates or category) and never count anywhere. " + STATE_HELP + " Rows show status 'in_tests' for such tasks; the default open list includes them.",
       inputSchema: {
         project: z.string().optional().describe('Project id, name, alias or workspace folder'),
-        status: z.enum(STATUSES).optional(),
+        status: z.enum(STATUSES_P).optional().describe("Only this state. 'in_progress' leaves out in_tests tasks; 'in_tests' = personal-project tasks being checked"),
         include_finished: z.boolean().optional().describe('Also include done and cancelled (default false)'),
         category: z.string().optional().describe("Only tasks in this category (case-insensitive), e.g. 'Configuration'"),
         unclassified: z.boolean().optional().describe('Only work tasks with no category yet (personal tasks never get a category; meetings and meeting follow-ups excluded, they count as Meeting / Minutes / Meeting prep)'),
@@ -309,14 +314,16 @@ export function registerTools(server, { rest, userId }) {
         const personal = (await listProjects()).filter((p) => p.kind === 'personal').map((p) => enc(p.id));
         if (personal.length) q += `&project_id=not.in.(${personal.join(',')})`;
       }
-      if (status) q += `&status=eq.${status}`;
+      if (status === 'in_tests') q += `&status=eq.in_progress&in_tests=eq.true`;
+      else if (status) q += `&status=eq.${status}`;
       else if (!include_finished) q += `&status=in.(not_started,in_progress)`;
       if (category) q += `&category=ilike.${enc(category.trim().replace(/[%_*]/g, ''))}`;
       if (unclassified) q += `&or=(category.is.null,category.eq.)&task_type=neq.meeting&link_kind=is.null&status=neq.cancelled`;
       const [rows, projects] = await Promise.all([rest('GET', q), listProjects()]);
       const kinds = Object.fromEntries(projects.map((p) => [p.id, p.kind]));
       // Categories are work-only: a personal task is never "unclassified".
-      const tasks = unclassified ? rows.filter((t) => kinds[t.project_id] !== 'personal') : rows;
+      let tasks = unclassified ? rows.filter((t) => kinds[t.project_id] !== 'personal') : rows;
+      if (status === 'in_progress') tasks = tasks.filter((t) => !t.in_tests);
       const names = Object.fromEntries(projects.map((p) => [p.id, p.name]));
       return tasks.map((t) => showTask(t, names));
     })
@@ -348,10 +355,11 @@ export function registerTools(server, { rest, userId }) {
         phase_id: z.string().nullable().optional().describe('Managed projects: the macro-plan phase this task moves forward (id from get_project_plan)'),
         assignee: z.string().max(80).nullable().optional().describe("Someone else does this task (their name); omit/null = the user does it. Someone else's tasks are reminders only: never planned, timed or estimated; the app shows them only in Project plans (👤 Others section at the bottom)."),
         version: versionSchema,
+        status: z.enum(['not_started', 'in_progress', 'in_tests']).optional().describe('Starting state, default not_started. ' + STATE_HELP),
       },
       annotations: write,
     },
-    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id, assignee, version }) => {
+    safe(async ({ title, project, description, due_date, estimate_hours, category, task_type, start_time, end_time, repeat_days, start_date, lead_days, checklist, waiting_on, waiting_until, needs_minutes, prep_hours, phase_id, assignee, version, status }) => {
       if (repeat_days && !due_date) throw new Error('A repeating task needs due_date (its first due date).');
       if (task_type === 'meeting' && (!due_date || !start_time || !end_time || end_time <= start_time)) {
         throw new Error('A meeting needs due_date (its date, or first date if repeating), start_time and end_time (after start).');
@@ -359,6 +367,8 @@ export function registerTools(server, { rest, userId }) {
       const p = await resolveProject(project);
       checkDueDate(p, { due_date, task_type, repeat_days });
       checkCategory(p, category);
+      if (status === 'in_tests' && p.kind !== 'personal') throw new Error(`"${p.name}" is a work project: 'in_tests' is only for personal-project tasks.`);
+      if (status && status !== 'not_started' && task_type === 'meeting') throw new Error('A meeting has no status other than not_started.');
       const ver = version ? await resolveVersion(version, p) : null;
       if (ver) checkVersionTask({ task_type, repeat_days, due_date, estimate_hours });
       const isMtg = task_type === 'meeting';
@@ -371,7 +381,8 @@ export function registerTools(server, { rest, userId }) {
         description: description ?? null,
         project_id: p.id,
         due_date: due_date ?? null,
-        status: 'not_started',
+        status: status === 'in_tests' ? 'in_progress' : status ?? 'not_started',
+        in_tests: status === 'in_tests',
         created_at: now,
         updated_at: now,
         total_time_seconds: 0,
@@ -405,7 +416,7 @@ export function registerTools(server, { rest, userId }) {
         task_id: z.string(),
         title: z.string().optional(),
         description: z.string().nullable().optional(),
-        status: z.enum(STATUSES).optional(),
+        status: z.enum(STATUSES_P).optional().describe(STATE_HELP),
         due_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('YYYY-MM-DD, or null to clear'),
         project: z.string().optional().describe('Move to this project (id, name, alias or workspace folder)'),
         estimate_hours: z
@@ -438,7 +449,7 @@ export function registerTools(server, { rest, userId }) {
       },
       annotations: write,
     },
-    safe(async ({ task_id, project, checklist, version, ...changes }) => {
+    safe(async ({ task_id, project, checklist, version, status, ...changes }) => {
       const current = await getOne('tasks', task_id);
       const patch = Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== undefined));
       if (checklist !== undefined) patch.checklist = checklist ? toChecklist(checklist) : null;
@@ -471,6 +482,12 @@ export function registerTools(server, { rest, userId }) {
       if (target) checkCategory(target, patch.category);
       // Moving a task into a personal project drops its category (categories are work-only).
       if (target?.kind === 'personal' && current.category) patch.category = null;
+      if (status === 'in_tests') {
+        if (target?.kind !== 'personal') throw new Error("'in_tests' is only for personal-project tasks.");
+        if (current.task_type === 'meeting') throw new Error('A meeting cannot be in_tests.');
+        Object.assign(patch, { status: 'in_progress', in_tests: true });
+      } else if (status !== undefined) Object.assign(patch, { status, in_tests: false });
+      else if (current.in_tests && target?.kind !== 'personal') patch.in_tests = false;
       if (version === null) patch.version_id = null;
       else if (version !== undefined) {
         const ver = await resolveVersion(version, target);
@@ -488,7 +505,7 @@ export function registerTools(server, { rest, userId }) {
     'list_versions',
     {
       description:
-        "List the versions of João's PERSONAL projects (e.g. Progresso) with their tasks. A version = name + one expected delivery date + who set it (delivery_source: 'me' = João, 'claude' = a prediction) + active (being worked on now: shown on the app's kanban board). tasks_open/tasks_done count its tasks; each version lists its task ids, titles and status. backlog = the project's tasks not in any version yet.",
+        "List the versions of João's PERSONAL projects (e.g. Progresso) with their tasks. A version = name + one expected delivery date + who set it (delivery_source: 'me' = João, 'claude' = a prediction) + active (being worked on now: shown on the app's kanban board). tasks_open (not done), tasks_in_tests and tasks_done count its tasks; each version lists its task ids, titles and status. " + STATE_HELP + " backlog = the project's tasks not in any version yet.",
       inputSchema: {
         project: z.string().optional().describe('Personal project id, name, alias or workspace folder (default: all personal projects)'),
         active_only: z.boolean().optional().describe('Only active versions'),
@@ -504,9 +521,10 @@ export function registerTools(server, { rest, userId }) {
         if (p.kind !== 'personal') throw new Error(`"${p.name}" is a work project: versions are only for personal projects.`);
         const [versions, tasks] = await Promise.all([
           rest('GET', `project_versions?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&select=*&order=delivery_date.asc.nullslast,sort.asc`),
-          rest('GET', `tasks?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&task_type=eq.task&status=neq.cancelled&select=id,title,status,version_id,created_by&order=created_at.asc`),
+          rest('GET', `tasks?user_id=eq.${uid}&project_id=eq.${enc(p.id)}&task_type=eq.task&status=neq.cancelled&select=id,title,status,in_tests,version_id,created_by&order=created_at.asc`),
         ]);
-        const brief = ({ id, title, status }) => ({ id, title, status });
+        const state = (t) => (t.in_tests && t.status === 'in_progress' ? 'in_tests' : t.status);
+        const brief = (t) => ({ id: t.id, title: t.title, status: state(t) });
         const ids = new Set(versions.map((v) => v.id));
         out.push({
           project: p.name,
@@ -514,7 +532,7 @@ export function registerTools(server, { rest, userId }) {
             .filter((v) => !active_only || v.active)
             .map(({ user_id, ...v }) => {
               const list = tasks.filter((t) => t.version_id === v.id);
-              return { ...v, tasks_open: list.filter((t) => t.status !== 'done').length, tasks_done: list.filter((t) => t.status === 'done').length, tasks: list.map(brief) };
+              return { ...v, tasks_open: list.filter((t) => t.status !== 'done').length, tasks_in_tests: list.filter((t) => state(t) === 'in_tests').length, tasks_done: list.filter((t) => t.status === 'done').length, tasks: list.map(brief) };
             }),
           backlog: tasks.filter((t) => !t.version_id || !ids.has(t.version_id)).map(brief),
         });

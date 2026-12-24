@@ -31,11 +31,14 @@ function dateLabel(key: string | null): string {
   return `${d.getDate()} ${MONTHS[d.getMonth()]}${d.getFullYear() !== new Date().getFullYear() ? ` ${d.getFullYear() % 100}` : ''}`;
 }
 
-const COLUMNS: { status: TaskStatus; icon: string }[] = [
-  { status: 'not_started', icon: '○' },
-  { status: 'in_progress', icon: '◐' },
-  { status: 'done', icon: '●' },
+// Board columns. 'In tests' is stored as status in_progress + in_tests = 1 (so work screens never see it).
+const COLUMNS: { key: string; status: TaskStatus; inTests: boolean; icon: string; hint: string }[] = [
+  { key: 'todo', status: 'not_started', inTests: false, icon: '○', hint: 'nothing made yet' },
+  { key: 'doing', status: 'in_progress', inTests: false, icon: '◐', hint: 'being made' },
+  { key: 'tests', status: 'in_progress', inTests: true, icon: '🧪', hint: 'checking on my PC' },
+  { key: 'done', status: 'done', inTests: false, icon: '●', hint: 'in a playable version' },
 ];
+const columnOf = (t: Task) => (t.status === 'done' ? 3 : t.status === 'in_progress' ? (t.in_tests ? 2 : 1) : 0);
 
 export default function VersionsScreen() {
   const db = useSQLiteContext();
@@ -126,7 +129,7 @@ export default function VersionsScreen() {
               {t.title}
             </Text>
           </Pressable>
-          {t.status === 'in_progress' && <Text style={styles.doing}>◐</Text>}
+          {t.status === 'in_progress' && <Text style={styles.doing}>{t.in_tests ? '🧪' : '◐'}</Text>}
         </View>
         {open && (
           <View style={styles.moveRow}>
@@ -254,9 +257,9 @@ export default function VersionsScreen() {
   const colW = desktop ? undefined : Math.min(width * 0.74, 340);
 
   const step = (t: Task, dir: -1 | 1) => {
-    const i = COLUMNS.findIndex((col) => col.status === t.status) + dir;
+    const i = columnOf(t) + dir;
     if (i < 0 || i >= COLUMNS.length) return;
-    run(() => updateTask(db, t.id, { status: COLUMNS[i].status }));
+    run(() => updateTask(db, t.id, { status: COLUMNS[i].status, in_tests: COLUMNS[i].inTests ? 1 : 0 }));
   };
 
   const board = (
@@ -288,19 +291,20 @@ export default function VersionsScreen() {
       <ScrollView horizontal={!desktop} contentContainerStyle={desktop ? styles.boardDesktop : styles.boardPhone} style={{ flex: 1 }}>
         {COLUMNS.map((col, ci) => {
           const list = boardTasks
-            .filter((t) => t.status === col.status)
+            .filter((t) => columnOf(t) === ci)
             .sort((a, b) => (order.get(a.version_id!) ?? 0) - (order.get(b.version_id!) ?? 0) || a.created_at.localeCompare(b.created_at));
           return (
-            <View key={col.status} style={[styles.column, desktop ? { flex: 1 } : { width: colW }]}>
+            <View key={col.key} style={[styles.column, desktop ? { flex: 1 } : { width: colW }]}>
               <Text style={styles.colHead}>
                 {col.icon} {list.length}
               </Text>
+              <Text style={styles.colHint}>{col.hint}</Text>
               <ScrollView showsVerticalScrollIndicator={false}>
                 {list.map((t) => {
                   const v = shownVersions.find((x) => x.id === t.version_id)!;
                   return (
                     <View key={t.id} style={[styles.kCard, { borderLeftColor: versionColor(v.id) }]}>
-                      <Text style={[styles.taskTitle, col.status === 'done' && styles.taskDone]}>{t.title}</Text>
+                      <Text style={[styles.taskTitle, ci === 3 && styles.taskDone]}>{t.title}</Text>
                       <View style={styles.kFoot}>
                         <View style={[styles.tag, { backgroundColor: versionColor(v.id) }]}>
                           <Text style={styles.tagText}>{v.name}</Text>
@@ -428,7 +432,8 @@ function createStyles(c: ThemeColors) {
     boardDesktop: { flexDirection: 'row', gap: 14, paddingHorizontal: 16, paddingBottom: 16, flexGrow: 1 },
     boardPhone: { gap: 12, paddingHorizontal: 16, paddingBottom: 16 },
     column: { backgroundColor: c.surface, borderRadius: 14, padding: 10 },
-    colHead: { fontSize: 18, fontWeight: '800', color: c.textSecondary, marginBottom: 8, paddingHorizontal: 4 },
+    colHead: { fontSize: 18, fontWeight: '800', color: c.textSecondary, paddingHorizontal: 4 },
+    colHint: { fontSize: 11, color: c.textMuted, marginBottom: 8, paddingHorizontal: 4 },
     kCard: { backgroundColor: c.background, borderRadius: 10, borderLeftWidth: 5, padding: 10, marginBottom: 8, gap: 8 },
     kFoot: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     tag: { borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },

@@ -18,6 +18,8 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
     moved_dates: 'TEXT',
     // Personal projects: the version a task belongs to (see lib/versions.ts).
     version_id: 'TEXT',
+    // Versions board 'In tests' column (see Task.in_tests).
+    in_tests: 'INTEGER',
   });
 }
 

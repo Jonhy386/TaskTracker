@@ -84,6 +84,8 @@ export interface Task {
   phase_id?: string | null;
   /** Personal projects: the version (project_versions) this task belongs to; null = backlog. */
   version_id?: string | null;
+  /** Personal-project tasks on the versions board: made, being checked on João's PC. Only meaningful while status is 'in_progress'; every other screen just sees an in-progress task. */
+  in_tests?: number | boolean | null;
 }
 
 export interface TimeSession {
