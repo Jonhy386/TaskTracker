@@ -82,6 +82,8 @@ export interface Task {
   category?: string | null;
   /** Managed projects: the macro-plan phase this task moves forward (lib/projectPlan.ts). */
   phase_id?: string | null;
+  /** Personal projects: the version (project_versions) this task belongs to; null = backlog. */
+  version_id?: string | null;
 }
 
 export interface TimeSession {
